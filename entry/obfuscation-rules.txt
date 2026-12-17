@@ -1,0 +1,3 @@
+# ArkSpeed 混淆规则（release 混淆默认关闭，规则预留）
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
