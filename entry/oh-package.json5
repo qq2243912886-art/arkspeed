@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "ArkSpeed entry 模块（UI + 协议下载器 + NAPI 桥接）",
+  "main": "",
+  "author": "ArkSpeed Team",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "libarktspeed.so": "file:./src/main/cpp/types/libarktspeed"
+  }
+}
