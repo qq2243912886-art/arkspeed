@@ -4,8 +4,8 @@ import socket from '@ohos.net.socket';
 import { PeerInfo } from '../model/PeerInfo';
 import { PeerState } from '../model/TaskEnums';
 import { NativeBridge, NativePeerWireMessage } from '../native/NativeBridge';
+import { BlockRequest } from './PieceManager';
 
-const PIECE_BLOCK = 16384;
 const RECV_BUF_LIMIT = 256 * 1024; // 单 peer 接收缓冲上限（NFR-04）
 
 export interface PeerSessionCallbacks {
@@ -13,7 +13,7 @@ export interface PeerSessionCallbacks {
   onHave: (peer: PeerInfo, pieceIndex: number) => void;
   onBlock: (peer: PeerInfo, pieceIndex: number, begin: number, block: Uint8Array) => void;
   onClosed: (peer: PeerInfo, reason: string) => void;
-  requestNextBlock: (peer: PeerInfo) => { pieceIndex: number; begin: number; length: number } | null;
+  requestNextBlock: (peer: PeerInfo) => BlockRequest | null;
   localBitfield: () => Uint8Array;
 }
 
@@ -27,6 +27,9 @@ export class BtPeerSession {
   private peerChoking: boolean = true;
   private running: boolean = true;
   private handshakeDone: boolean = false;
+  private inflight: number = 0;
+  private closedResolve: (() => void) | null = null;
+  private readonly MAX_PEER_INFLIGHT = 8;
 
   constructor(peer: PeerInfo, infoHashHex: string, peerId: string, cbs: PeerSessionCallbacks) {
     this.peer = peer;
@@ -39,12 +42,16 @@ export class BtPeerSession {
   async run(): Promise<void> {
     try {
       this.peer.state = PeerState.CONNECTING;
-      await this.sock.bind({ address: '0.0.0.0', port: 0, family: 1 });
+      const localAddr: socket.NetAddress = { address: '0.0.0.0', port: 0, family: 1 };
+      await this.sock.bind(localAddr);
       this.sock.on('message', (value: socket.SocketMessageInfo) => {
         this.onData(new Uint8Array(value.message));
       });
-      await this.sock.connect({ address: { address: this.peer.ip, port: this.peer.port, family: 1 },
-        timeout: 10000 });
+      const remoteAddr: socket.NetAddress = {
+        address: this.peer.ip, port: this.peer.port, family: 1,
+      };
+      const connectOpts: socket.TCPConnectOptions = { address: remoteAddr, timeout: 10000 };
+      await this.sock.connect(connectOpts);
 
       // 握手（FR-0905）
       this.peer.state = PeerState.HANDSHAKING;
@@ -52,15 +59,13 @@ export class BtPeerSession {
       await this.send(hs);
       // 对端握手会在 onData 中解析校验
 
-      // 等待握手完成的异步循环由 onData 驱动；本方法在会话结束/失败时返回
+      // 等待会话结束/失败
       await this.waitClosed();
-    } catch (e) {
+    } catch (err) {
       this.peer.state = PeerState.BAD;
-      this.cbs.onClosed(this.peer, `${JSON.stringify(e)}`);
+      this.cbs.onClosed(this.peer, `${JSON.stringify(err)}`);
     }
   }
-
-  private closedResolve: (() => void) | null = null;
 
   private waitClosed(): Promise<void> {
     return new Promise<void>((resolve: (v: void) => void) => {
@@ -96,13 +101,19 @@ export class BtPeerSession {
         // 发送本地位图（若有）+ interested（FR-0908）
         const local = this.cbs.localBitfield();
         if (local.length > 0) {
-          const bfMsg = NativeBridge.buildPeerMessage({ kind: 'bitfield', bitfield: local } as Record<string, Object>);
-          await this.send(bfMsg);
+          const bfMsg: NativePeerWireMessage = {
+            kind: 'bitfield', pieceIndex: 0, begin: 0, length: 0,
+            bitfield: local, block: new Uint8Array(0),
+          };
+          await this.send(NativeBridge.buildPeerMessage(bfMsg));
         }
-        const interested = NativeBridge.buildPeerMessage({ kind: 'interested' } as Record<string, Object>);
-        await this.send(interested);
-      } catch (e) {
-        this.close(`handshake parse: ${JSON.stringify(e)}`);
+        const interested: NativePeerWireMessage = {
+          kind: 'interested', pieceIndex: 0, begin: 0, length: 0,
+          bitfield: new Uint8Array(0), block: new Uint8Array(0),
+        };
+        await this.send(NativeBridge.buildPeerMessage(interested));
+      } catch (err) {
+        this.close(`handshake parse: ${JSON.stringify(err)}`);
         return;
       }
     }
@@ -118,8 +129,8 @@ export class BtPeerSession {
         for (const msg of result.messages) {
           await this.dispatch(msg);
         }
-      } catch (e) {
-        this.close(`message parse: ${JSON.stringify(e)}`);
+      } catch (err) {
+        this.close(`message parse: ${JSON.stringify(err)}`);
         return;
       }
     }
@@ -139,21 +150,15 @@ export class BtPeerSession {
         await this.pumpRequests();
         break;
       case 'have':
-        if (msg.pieceIndex !== undefined) {
-          this.cbs.onHave(this.peer, msg.pieceIndex);
-        }
+        this.cbs.onHave(this.peer, msg.pieceIndex);
         break;
       case 'bitfield':
-        if (msg.bitfield !== undefined) {
-          this.peer.state = PeerState.CHOKED;
-          this.cbs.onBitfield(this.peer, msg.bitfield);
-        }
+        this.peer.state = PeerState.CHOKED;
+        this.cbs.onBitfield(this.peer, msg.bitfield);
         break;
       case 'piece':
-        if (msg.pieceIndex !== undefined && msg.begin !== undefined && msg.block !== undefined) {
-          this.cbs.onBlock(this.peer, msg.pieceIndex, msg.begin, msg.block);
-          await this.pumpRequests();
-        }
+        this.cbs.onBlock(this.peer, msg.pieceIndex, msg.begin, msg.block);
+        await this.pumpRequests();
         break;
       default:
         // extended/unknown：忽略
@@ -162,19 +167,17 @@ export class BtPeerSession {
   }
 
   // 在途块请求补充（单 peer 并发 ≤ MAX_PEER_INFLIGHT）
-  private inflight: number = 0;
-  private readonly MAX_PEER_INFLIGHT = 8;
-
   private async pumpRequests(): Promise<void> {
     while (!this.peerChoking && this.inflight < this.MAX_PEER_INFLIGHT && this.running) {
       const req = this.cbs.requestNextBlock(this.peer);
       if (req === null) {
         break;
       }
-      const msg = NativeBridge.buildPeerMessage({
-        kind: 'request', pieceIndex: req.pieceIndex, begin: req.begin, length: req.length
-      } as Record<string, Object>);
-      await this.send(msg);
+      const msg: NativePeerWireMessage = {
+        kind: 'request', pieceIndex: req.pieceIndex, begin: req.begin, length: req.length,
+        bitfield: new Uint8Array(0), block: new Uint8Array(0),
+      };
+      await this.send(NativeBridge.buildPeerMessage(msg));
       this.inflight++;
       if (this.peer.state === PeerState.UNCHOKED) {
         this.peer.state = PeerState.DOWNLOADING;
@@ -189,10 +192,11 @@ export class BtPeerSession {
   private send(data: Uint8Array): Promise<void> {
     return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
       const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-      this.sock.send({ data: ab }).then(() => {
+      const sendOpts: socket.TCPSendOptions = { data: ab };
+      this.sock.send(sendOpts).then(() => {
         resolve();
-      }).catch((e: Object) => {
-        reject(e);
+      }).catch((err: Object) => {
+        reject(err);
       });
     });
   }
@@ -205,7 +209,7 @@ export class BtPeerSession {
     this.peer.state = PeerState.CLOSED;
     try {
       this.sock.close();
-    } catch (e) {
+    } catch (err) {
       // 忽略
     }
     this.cbs.onClosed(this.peer, reason);
