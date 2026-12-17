@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "ArkSpeed"
+    },
+    {
+      "name": "ability_desc",
+      "value": "ArkSpeed 设备测试宿主"
+    }
+  ]
+}
