@@ -5,12 +5,10 @@
 import socket from '@ohos.net.socket';
 import { DownloadTask } from '../model/DownloadTask';
 import { BaseDownloader } from './IDownloader';
-import { TaskStatus, AppErrCode } from '../model/TaskEnums';
+import { TaskStatus, AppErrCode, LogEvent, LogLevel } from '../model/TaskEnums';
 import { AppError } from '../model/AppError';
 import { FormatUtil } from '../core/FormatUtil';
-import { LogEvent, LogLevel } from '../model/TaskEnums';
 import { makeEd2kExt } from '../model/ProtocolExt';
-import { NativeBridge } from '../native/NativeBridge';
 import { buildLoginFrame, buildGetSourcesFrame, parseFrames, Ed2kFrame,
   OP_SERVERSTATUS, OP_LOGINREQUEST } from './Ed2kFrame';
 import { TaskLog } from '../model/TaskLog';
@@ -23,28 +21,35 @@ export class Ed2kDownloader extends BaseDownloader {
 
   async start(): Promise<void> {
     this.pauseRequested = false;
-    const ed2k = this.task.protocolExt.type === 'ed2k' ? this.task.protocolExt : null;
-    const serverAddr = ed2k !== null && ed2k.serverAddr.length > 0
-      ? ed2k.serverAddr : this.guessServerHost();
-    const serverPort = ed2k !== null ? ed2k.serverPort : 4232;
+    const ed2kExt = this.task.protocolExt.type === 'ed2k' ? this.task.protocolExt : null;
+    const serverAddr = ed2kExt !== null && ed2kExt.serverAddr.length > 0
+      ? ed2kExt.serverAddr : this.guessServerHost();
+    const serverPort = ed2kExt !== null ? ed2kExt.serverPort : 4232;
 
     this.task.protocolExt = makeEd2kExt(serverAddr, serverPort, this.extractLinkHash(),
       this.task.totalBytes > 0 ? this.task.totalBytes : 0);
-    this.task.totalBytes = ed2k !== null ? ed2k.fileSize : this.task.totalBytes;
+    this.task.totalBytes = ed2kExt !== null ? ed2kExt.fileSize : this.task.totalBytes;
     this.task.recalcProgress();
 
     await this.log(LogLevel.WARN, LogEvent.CONNECT, '实验性功能：eD2k 骨架流程启动');
 
     // 1. 服务器连接（FR-1004：10s 超时）
     await this.log(LogLevel.INFO, LogEvent.CONNECT, `连接 eD2k 服务器 ${serverAddr}:${serverPort}`);
-    this.sock = socket.constructTCPSocketInstance();
-    this.sock.on('message', (value: socket.SocketMessageInfo) => {
+    const sock = socket.constructTCPSocketInstance();
+    this.sock = sock;
+    sock.on('message', (value: socket.SocketMessageInfo) => {
       this.onData(new Uint8Array(value.message));
     });
-    await this.sock.bind({ address: '0.0.0.0', port: 0, family: 1 });
-    await this.withTimeout(this.sock.connect({
-      address: { address: serverAddr, port: serverPort, family: 1 }, timeout: ED2K_TIMEOUT_MS
-    }), ED2K_TIMEOUT_MS, 'eD2k 服务器连接失败（实验性功能）');
+    const localAddr: socket.NetAddress = { address: '0.0.0.0', port: 0, family: 1 };
+    await sock.bind(localAddr);
+    const remoteAddr: socket.NetAddress = {
+      address: serverAddr, port: serverPort, family: 1,
+    };
+    const connectOpts: socket.TCPConnectOptions = {
+      address: remoteAddr, timeout: ED2K_TIMEOUT_MS,
+    };
+    await this.withTimeout(sock.connect(connectOpts), ED2K_TIMEOUT_MS,
+      'eD2k 服务器连接失败（实验性功能）');
 
     // 2. 登录帧（协议编解码框架 FR-1003）
     const userHash = this.genUserHash();
@@ -65,7 +70,6 @@ export class Ed2kDownloader extends BaseDownloader {
     // 5. 骨架终点（FR-1005）：完整传输后续版本提供
     await this.closeSock();
     this.task.chunks = [];
-    this.setStatus(TaskStatus.RUNNING); // 保持 running 后立即按实验性语义失败
     throw new AppError(AppErrCode.E_PROTO,
       '完整 ed2k 文件传输将在后续版本提供（当前为实验性骨架）', 'skeleton terminal state');
   }
@@ -100,12 +104,17 @@ export class Ed2kDownloader extends BaseDownloader {
     return new Promise<void>((resolve: (v: void) => void) => {
       const check = (): void => {
         const parsed = parseFrames(this.recvBuf);
+        let found = false;
         for (const f of parsed.frames) {
           if (f.opcode === OP_SERVERSTATUS || f.opcode === OP_LOGINREQUEST) {
-            this.recvBuf = this.recvBuf.slice(parsed.consumed);
-            resolve();
-            return;
+            found = true;
+            break;
           }
+        }
+        if (found) {
+          this.recvBuf = this.recvBuf.slice(parsed.consumed);
+          resolve();
+          return;
         }
         setTimeout(() => {
           check();
@@ -115,7 +124,7 @@ export class Ed2kDownloader extends BaseDownloader {
     });
   }
 
-  private withTimeout(p: Promise<void> | Promise<Object>, ms: number, errZh: string): Promise<void> {
+  private withTimeout(p: Promise<void>, ms: number, errZh: string): Promise<void> {
     return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
       let done = false;
       const timer = setTimeout(() => {
@@ -124,17 +133,17 @@ export class Ed2kDownloader extends BaseDownloader {
           reject(new AppError(AppErrCode.E_TIMEOUT, errZh, `timeout ${ms}ms`));
         }
       }, ms);
-      p.then((v: Object) => {
+      p.then(() => {
         if (!done) {
           done = true;
           clearTimeout(timer);
           resolve();
         }
-      }).catch((e: Object) => {
+      }).catch((err: Object) => {
         if (!done) {
           done = true;
           clearTimeout(timer);
-          reject(e);
+          reject(err);
         }
       });
     });
@@ -147,10 +156,11 @@ export class Ed2kDownloader extends BaseDownloader {
         return;
       }
       const ab = frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer;
-      this.sock.send({ data: ab }).then(() => {
+      const sendOpts: socket.TCPSendOptions = { data: ab };
+      this.sock.send(sendOpts).then(() => {
         resolve();
-      }).catch((e: Object) => {
-        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `${JSON.stringify(e)}`));
+      }).catch((err: Object) => {
+        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `${JSON.stringify(err)}`));
       });
     });
   }
@@ -159,7 +169,7 @@ export class Ed2kDownloader extends BaseDownloader {
     if (this.sock !== null) {
       try {
         await this.sock.close();
-      } catch (e) {
+      } catch (err) {
         // 忽略
       }
       this.sock = null;
