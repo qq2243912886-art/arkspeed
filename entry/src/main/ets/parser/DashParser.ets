@@ -1,4 +1,5 @@
 // ArkSpeed 协议解析 - DASH MPD 轻量解析（设计文档 §5.8，FR-0801/0802/0804 检测部分）
+import { resolveUrl } from './HlsParser';
 // 仅支持 SegmentTemplate/SegmentList 寻址；SegmentBase → E_UNSUPPORTED（TC/FR-0802）
 // DRM（ContentProtection 存在）→ E_UNSUPPORTED（FR-0804）
 export interface DashRepresentation {
