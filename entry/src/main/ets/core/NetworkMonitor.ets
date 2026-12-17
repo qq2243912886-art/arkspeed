@@ -1,7 +1,10 @@
 // ArkSpeed 核心 - 网络监测（设计文档 §6.5，FR-0312）
 // 网络不可用 → running 任务转 failed(netFail)；恢复 → netFail 任务批量回置 pending
+// 官方 API：import { connection } from '@kit.NetworkKit'；事件名为字符串 'netAvailable'/'netLost'
 import { connection } from '@kit.NetworkKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { EventBus, TaskEvent, TaskEventPayload } from './EventBus';
+import { AppContextRef } from './AppContextRef';
 
 export class NetworkMonitor {
   private netConnection: connection.NetConnection | null = null;
@@ -20,7 +23,7 @@ export class NetworkMonitor {
 
   start(): void {
     this.netConnection = connection.createNetConnection();
-    this.netConnection.on(connection.NetEventType.CONNECTION_LOST, () => {
+    this.netConnection.on('netLost', (netHandle: connection.NetHandle) => {
       const wasAvailable = this.available;
       this.available = false;
       if (wasAvailable) {
@@ -32,7 +35,7 @@ export class NetworkMonitor {
         }
       }
     });
-    this.netConnection.on(connection.NetEventType.CONNECTION_AVAILABLE, () => {
+    this.netConnection.on('netAvailable', (netHandle: connection.NetHandle) => {
       const wasUnavailable = !this.available;
       this.available = true;
       if (wasUnavailable) {
@@ -44,7 +47,12 @@ export class NetworkMonitor {
         }
       }
     });
-    this.netConnection.register();
+    // register 需在 on 之后调用（官方文档顺序）
+    this.netConnection.register((error: BusinessError) => {
+      if (error) {
+        console.error(`[NetworkMonitor] register failed: ${error.code} ${error.message}`);
+      }
+    });
   }
 
   private emitNetEvent(payload: TaskEventPayload): void {
@@ -56,11 +64,12 @@ export class NetworkMonitor {
 
   stop(): void {
     if (this.netConnection !== null) {
-      this.netConnection.unregister();
+      this.netConnection.unregister((error: BusinessError) => {
+        if (error) {
+          console.error(`[NetworkMonitor] unregister failed: ${error.code} ${error.message}`);
+        }
+      });
       this.netConnection = null;
     }
   }
 }
-
-// 循环依赖规避：全局引用由 AppContext 注入
-import { AppContextRef } from './AppContextRef';
