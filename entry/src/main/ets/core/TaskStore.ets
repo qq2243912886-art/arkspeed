@@ -1,12 +1,10 @@
 // ArkSpeed 核心 - 任务持久化与恢复（设计文档 §7，FR-1101~1107）
 // 双层键：task_list（元数据）+ progress_{taskId}（明细）；状态变更节流 1s；进度 5s 周期
-import { preferences } from '@ohos.data.preferences';
-import { context } from '@kit.AbilityKit';
-import { DownloadTask, genTaskId } from '../model/DownloadTask';
-import { ChunkInfo } from '../model/ChunkInfo';
-import { PeerInfo } from '../model/PeerInfo';
-import { ProtocolExt, TrackerState } from '../model/ProtocolExt';
-import { ChunkKind, ChunkStatus, TaskStatus, TaskType } from '../model/TaskEnums';
+import preferences from '@ohos.data.preferences';
+import { common } from '@kit.AbilityKit';
+import { DownloadTask } from '../model/DownloadTask';
+import { ProtocolExt } from '../model/ProtocolExt';
+import { ChunkStatus, TaskStatus, TaskType } from '../model/TaskEnums';
 
 const STORE_NAME = 'arkspeed_store';
 const TASK_LIST_KEY = 'task_list';
@@ -25,14 +23,30 @@ interface TaskListEntry {
   completedAt: number | null;
   errorMsg: string | null;
   netFail: boolean;
-  ext: Record<string, Object>;
+  ext: string;              // ProtocolExt 的 JSON 字符串（避免 Record 转换）
 }
 
-interface ProgressEntry {
+export interface ChunkEntry {
+  index: number;
+  kind: string;
+  startByte: number;
+  endByte: number;
+  segUrl: string;
+  downloaded: number;
+  status: string;
+  retryCount: number;
+}
+
+export interface ProgressEntry {
   v: number;
   receivedBytes: number;
-  chunks: Array<Record<string, Object>>;
-  bitfieldHex?: string;
+  chunks: ChunkEntry[];
+  bitfieldHex: string;
+}
+
+export interface FtpCredentials {
+  user: string;
+  pass: string;
 }
 
 export class TaskStore {
@@ -41,7 +55,7 @@ export class TaskStore {
   private progressTimerId: number = -1;   // 进度周期 5s（FR-1103）
   private tasks: DownloadTask[] = [];
 
-  async init(appContext: context.Context): Promise<void> {
+  async init(appContext: common.Context): Promise<void> {
     this.prefs = await preferences.getPreferences(appContext, STORE_NAME);
   }
 
@@ -50,7 +64,7 @@ export class TaskStore {
     this.tasks = [];
     let raw = '';
     if (this.prefs !== null) {
-      const v = await this.prefs.get(TASK_LIST_KEY, '');
+      const v: preferences.ValueType = await this.prefs.get(TASK_LIST_KEY, '');
       if (typeof v === 'string') {
         raw = v;
       }
@@ -58,13 +72,13 @@ export class TaskStore {
     if (raw.length === 0) {
       return this.tasks;
     }
-    let entries: TaskListEntry[];
+    let entries: TaskListEntry[] = [];
     try {
       entries = JSON.parse(raw) as TaskListEntry[];
       if (!Array.isArray(entries)) {
         return this.tasks;
       }
-    } catch (e) {
+    } catch (err) {
       // FR-1107：整体损坏 → 起点为空，不崩溃
       console.warn('[TaskStore] task_list corrupted, start empty');
       return this.tasks;
@@ -75,7 +89,7 @@ export class TaskStore {
         if (task !== null) {
           this.tasks.push(task);
         }
-      } catch (e) {
+      } catch (err) {
         // FR-1107：单条损坏仅跳过该任务
         console.warn('[TaskStore] skip corrupted task entry');
       }
@@ -105,7 +119,13 @@ export class TaskStore {
     task.createdAt = entry.createdAt;
     task.completedAt = entry.completedAt ?? 0;
     task.netFail = entry.netFail === true;
-    task.protocolExt = entry.ext as ProtocolExt;
+    if (entry.ext !== undefined && entry.ext !== null && entry.ext.length > 0) {
+      try {
+        task.protocolExt = JSON.parse(entry.ext) as ProtocolExt;
+      } catch (err) {
+        // ext 损坏：保留默认 ext
+      }
+    }
     task.recalcProgress();
     return task;
   }
@@ -143,14 +163,14 @@ export class TaskStore {
         completedAt: t.completedAt > 0 ? t.completedAt : null,
         errorMsg: t.errorMsg.length > 0 ? t.errorMsg : null,
         netFail: t.netFail,
-        ext: t.protocolExt as Record<string, Object>,
+        ext: JSON.stringify(t.protocolExt),
       };
       entries.push(entry);
     }
-    this.prefs.put(TASK_LIST_KEY, JSON.stringify(entries)).then(() => {
+    this.prefs.put(TASK_LIST_KEY, JSON.stringify(entries)).then((): Promise<void> => {
       return this.prefs!.flush();
-    }).catch((e: Object) => {
-      console.warn(`[TaskStore] save failed: ${JSON.stringify(e)}`);
+    }).catch((err: Object) => {
+      console.warn(`[TaskStore] save failed: ${JSON.stringify(err)}`);
     });
   }
 
@@ -177,9 +197,9 @@ export class TaskStore {
     if (this.prefs === null) {
       return;
     }
-    const chunks: Array<Record<string, Object>> = [];
+    const chunks: ChunkEntry[] = [];
     for (const c of task.chunks) {
-      chunks.push({
+      const ce: ChunkEntry = {
         index: c.index,
         kind: c.kind,
         startByte: c.startByte,
@@ -188,20 +208,22 @@ export class TaskStore {
         downloaded: c.downloaded,
         status: c.status,
         retryCount: c.retryCount,
-      });
+      };
+      chunks.push(ce);
     }
     const entry: ProgressEntry = {
       v: 1,
       receivedBytes: task.receivedBytes,
       chunks: chunks,
+      bitfieldHex: '',
     };
     if (task.type === TaskType.BT && task.protocolExt.type === 'bt') {
       entry.bitfieldHex = task.protocolExt.bitfieldHex;
     }
-    this.prefs.put(`progress_${task.id}`, JSON.stringify(entry)).then(() => {
+    this.prefs.put(`progress_${task.id}`, JSON.stringify(entry)).then((): Promise<void> => {
       return this.prefs!.flush();
-    }).catch((e: Object) => {
-      console.warn(`[TaskStore] progress write failed: ${JSON.stringify(e)}`);
+    }).catch((err: Object) => {
+      console.warn(`[TaskStore] progress write failed: ${JSON.stringify(err)}`);
     });
   }
 
@@ -210,18 +232,18 @@ export class TaskStore {
     if (this.prefs === null) {
       return null;
     }
-    const v = await this.prefs.get(`progress_${taskId}`, '');
+    const v: preferences.ValueType = await this.prefs.get(`progress_${taskId}`, '');
     if (typeof v !== 'string' || v.length === 0) {
       return null;
     }
     try {
       return JSON.parse(v) as ProgressEntry;
-    } catch (e) {
+    } catch (err) {
       return null;
     }
   }
 
-  // 删除清理（FR-1106）：task_list 条目 + progress + 临时 part 文件
+  // 删除清理（FR-1106）：task_list 条目 + progress + 凭据键
   async removeTask(taskId: string): Promise<void> {
     if (this.prefs === null) {
       return;
@@ -232,26 +254,26 @@ export class TaskStore {
   }
 
   // FTP 凭据独立存储（NFR-08）
-  async saveCredentials(taskId: string, user: string, pass: string): Promise<void> {
+  async saveCredentials(taskId: string, cred: FtpCredentials): Promise<void> {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(`credentials_${taskId}`, JSON.stringify({ user: user, pass: pass }));
+    await this.prefs.put(`credentials_${taskId}`, JSON.stringify(cred));
     await this.prefs.flush();
   }
 
-  async loadCredentials(taskId: string): Promise<{ user: string; pass: string }> {
-    const dft = { user: '', pass: '' };
+  async loadCredentials(taskId: string): Promise<FtpCredentials> {
+    const dft: FtpCredentials = { user: '', pass: '' };
     if (this.prefs === null) {
       return dft;
     }
-    const v = await this.prefs.get(`credentials_${taskId}`, '');
+    const v: preferences.ValueType = await this.prefs.get(`credentials_${taskId}`, '');
     if (typeof v !== 'string' || v.length === 0) {
       return dft;
     }
     try {
-      return JSON.parse(v) as { user: string; pass: string };
-    } catch (e) {
+      return JSON.parse(v) as FtpCredentials;
+    } catch (err) {
       return dft;
     }
   }
@@ -265,3 +287,6 @@ export class TaskStore {
     this.saveNow();
   }
 }
+
+// ChunkStatus 引用占位（保持 import 一致性，供后续 restore 使用）
+export const CHUNK_STATUS_PENDING: ChunkStatus = ChunkStatus.PENDING;
