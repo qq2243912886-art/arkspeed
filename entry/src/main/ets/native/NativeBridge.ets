@@ -4,7 +4,7 @@ import arktspeed from 'libarktspeed.so';
 import { AppError } from '../model/AppError';
 import { AppErrCode } from '../model/TaskEnums';
 
-// —— 从 Index.d.ts 重导出的契约类型（NativeResult 等）——
+// —— 从 Index.d.ts 同步的契约类型（与 cpp/types/libarktspeed/Index.d.ts 保持一致）——
 export interface UrlParseResult {
   scheme: string;
   host: string;
@@ -44,20 +44,24 @@ export interface PeerHandshake {
   extensions: Uint8Array;
 }
 
+// peer wire 消息（ ArkTS 侧以 interface 承载，字段与 Index.d.ts PeerWireMessage 对齐）
+export interface NativePeerWireMessage {
+  kind: string;
+  pieceIndex: number;
+  begin: number;
+  length: number;
+  bitfield: Uint8Array;
+  block: Uint8Array;
+}
+
 export interface PeerParseResult {
   messages: NativePeerWireMessage[];
   consumedBytes: number;
   needMore: boolean;
 }
 
-export interface NativePeerWireMessage {
-  kind: string;
-  pieceIndex?: number;
-  begin?: number;
-  length?: number;
-  bitfield?: Uint8Array;
-  block?: Uint8Array;
-}
+// bencode 值（ArkTS 侧：string | number | 数组 | 字典）
+export type BencodeValue = string | number | BencodeValue[] | { [key: string]: BencodeValue };
 
 // NativeErrCode → AppErrCode 映射（设计 §3.6）
 function mapNativeError(code: number, message: string): AppError {
@@ -103,7 +107,8 @@ export class NativeBridge {
   }
 
   static calcEd2kHashFinal(blockHashes: string[]): string {
-    return unwrap<string>(arktspeed.calcEd2kHashFinal(blockHashes) as Record<string, Object>, 'calcEd2kHashFinal');
+    return unwrap<string>(arktspeed.calcEd2kHashFinal(blockHashes) as Record<string, Object>,
+      'calcEd2kHashFinal');
   }
 
   static parseBencode(data: Uint8Array): Record<string, Object> {
@@ -112,7 +117,7 @@ export class NativeBridge {
   }
 
   static encodeBencode(value: Record<string, Object>): Uint8Array {
-    return arktspeed.encodeBencode(value);
+    return arktspeed.encodeBencode(value as Object as Record<string, Object>);
   }
 
   static parseTorrentFile(data: Uint8Array): TorrentMeta {
@@ -137,8 +142,8 @@ export class NativeBridge {
       'parsePeerHandshake');
   }
 
-  static buildPeerMessage(msg: Record<string, Object>): Uint8Array {
-    return arktspeed.buildPeerMessage(msg);
+  static buildPeerMessage(msg: NativePeerWireMessage): Uint8Array {
+    return arktspeed.buildPeerMessage(msg as Object as Record<string, Object>);
   }
 
   static parsePeerMessage(data: Uint8Array): PeerParseResult {
