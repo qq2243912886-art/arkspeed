@@ -2,9 +2,8 @@
 // 最近 200 条展示；≤2s 节流由上层事件控制；复制全部日志
 import { TaskLog } from '../model/TaskLog';
 import { LogLevel } from '../model/TaskEnums';
-import { FormatUtil } from '../core/FormatUtil';
 import { promptAction } from '@kit.ArkUI';
-import pasteboard from '@ohos.pasteboard';
+import { pasteboard } from '@kit.BasicServicesKit';
 
 @Component
 export struct LogPanel {
@@ -27,6 +26,16 @@ export struct LogPanel {
     return `${hh}:${mm}:${ss}`;
   }
 
+  private copyToClipboard(text: string): void {
+    // 剪贴板写入（FR-0405 复制全部日志）
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setData(data);
+    } catch (err) {
+      // 静默
+    }
+  }
+
   build() {
     Column() {
       Row() {
@@ -39,7 +48,7 @@ export struct LogPanel {
           .fontSize(12)
           .fontColor('#0D9FFB')
           .onClick(() => {
-            const text = this.logs.map((l: TaskLog) => {
+            const text = this.logs.map((l: TaskLog): string => {
               return `[${this.timeText(l.timestamp)}] [${l.level}] ${l.message}`;
             }).join('\n');
             this.copyToClipboard(text);
@@ -49,25 +58,27 @@ export struct LogPanel {
       .width('100%')
 
       List() {
-        ForEach(this.logs, (l: TaskLog) => {
-          Row() {
-            Text(this.timeText(l.timestamp))
-              .fontSize(11)
-              .fontColor('#5A6478')
-            Text(`[${l.level}]`)
-              .fontSize(11)
-              .fontColor(this.levelColor(l.level))
-              .margin({ left: 6 })
-            Text(l.message)
-              .fontSize(11)
-              .fontColor('#B8C0D0')
-              .layoutWeight(1)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .width('100%')
-          .padding({ top: 3, bottom: 3 })
-        }, (l: TaskLog) => `${l.timestamp}_${l.message}`)
+        ListItem() {
+          ForEach(this.logs, (l: TaskLog) => {
+            Row() {
+              Text(this.timeText(l.timestamp))
+                .fontSize(11)
+                .fontColor('#5A6478')
+              Text(`[${l.level}]`)
+                .fontSize(11)
+                .fontColor(this.levelColor(l.level))
+                .margin({ left: 6 })
+              Text(l.message)
+                .fontSize(11)
+                .fontColor('#B8C0D0')
+                .layoutWeight(1)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .width('100%')
+            .padding({ top: 3, bottom: 3 })
+          }, (l: TaskLog) => `${l.timestamp}_${l.message}`)
+        }
       }
       .width('100%')
       .height(180)
@@ -78,15 +89,5 @@ export struct LogPanel {
       .margin({ top: 6 })
     }
     .width('100%')
-  }
-
-  private copyToClipboard(text: string): void {
-    // 剪贴板写入（FR-0405 复制全部日志）
-    try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
-      pasteboard.getSystemPasteboard().setPasteData(data);
-    } catch (e) {
-      // 静默
-    }
   }
 }
