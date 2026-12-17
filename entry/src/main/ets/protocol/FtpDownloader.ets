@@ -6,11 +6,10 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { DownloadTask } from '../model/DownloadTask';
 import { ChunkInfo } from '../model/ChunkInfo';
 import { BaseDownloader } from './IDownloader';
-import { ChunkKind, ChunkStatus, TaskStatus, AppErrCode } from '../model/TaskEnums';
+import { ChunkKind, ChunkStatus, TaskStatus, AppErrCode, LogEvent, LogLevel } from '../model/TaskEnums';
 import { AppError } from '../model/AppError';
 import { FileUtil } from '../core/FileUtil';
 import { FormatUtil } from '../core/FormatUtil';
-import { LogEvent, LogLevel } from '../model/TaskEnums';
 import { makeFtpExt } from '../model/ProtocolExt';
 import { NativeBridge, UrlParseResult } from '../native/NativeBridge';
 import { TaskLog } from '../model/TaskLog';
@@ -18,15 +17,50 @@ import { TaskLog } from '../model/TaskLog';
 const FTP_TIMEOUT_MS = 15000;
 const DATA_TIMEOUT_MS = 60000;
 
+// PASV 响应解析结果
+export interface PasvEndpoint {
+  ip: string;
+  port: number;
+}
+
+function toError(e: Object): Error {
+  if (e instanceof Error) {
+    return e;
+  }
+  return new Error(JSON.stringify(e));
+}
+
+function ab2str(buf: ArrayBuffer): string {
+  const u8 = new Uint8Array(buf);
+  let out = '';
+  for (let i = 0; i < u8.length; i++) {
+    out += String.fromCharCode(u8[i]);
+  }
+  return out;
+}
+
+// PASV 响应解析：227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)
+function parsePASV(reply: string): PasvEndpoint | null {
+  const m = /\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)/.exec(reply);
+  if (m === null) {
+    return null;
+  }
+  const ip = `${parseInt(m[1], 10)}.${parseInt(m[2], 10)}.${parseInt(m[3], 10)}.${parseInt(m[4], 10)}`;
+  const port = parseInt(m[5], 10) * 256 + parseInt(m[6], 10);
+  const ep: PasvEndpoint = { ip: ip, port: port };
+  return ep;
+}
+
 export class FtpDownloader extends BaseDownloader {
   private ctrl: socket.TCPSocket | null = null;
   private dataSocket: socket.TCPSocket | null = null;
   private ctrlBuf: string = '';
   private replyQueue: string[] = [];
   private replyWaiters: Array<(reply: string) => void> = [];
-  private dataFd: number = 0;
+  private dataFile: fs.File | null = null;
   private dataEnded: boolean = false;
   private dataError: string = '';
+  private dataWritten: number = 0;
 
   async start(): Promise<void> {
     this.pauseRequested = false;
@@ -37,13 +71,19 @@ export class FtpDownloader extends BaseDownloader {
 
     await this.log(LogLevel.INFO, LogEvent.CONNECT, `连接 FTP 服务器 ${host}:${port}`);
     // 1. 控制通道
-    this.ctrl = socket.constructTCPSocketInstance();
-    await this.ctrl.bind({ address: '0.0.0.0', port: 0, family: 1 });
-    this.ctrl.on('message', (value: socket.SocketMessageInfo) => {
+    const ctrlSock = socket.constructTCPSocketInstance();
+    this.ctrl = ctrlSock;
+    const localAddr: socket.NetAddress = { address: '0.0.0.0', port: 0, family: 1 };
+    await ctrlSock.bind(localAddr);
+    ctrlSock.on('message', (value: socket.SocketMessageInfo) => {
       this.onCtrlData(value.message);
     });
-    await this.ctrl.connect({ address: { address: host, port: port, family: 1 },
-      timeout: FTP_TIMEOUT_MS });
+    const remoteAddr: socket.NetAddress = { address: host, port: port, family: 1 };
+    const connectOpts: socket.TCPConnectOptions = {
+      address: remoteAddr,
+      timeout: FTP_TIMEOUT_MS,
+    };
+    await ctrlSock.connect(connectOpts);
 
     // 2. 登录序列（FR-0601；FR-0605 530 → 中文文案）
     const greeting = await this.expectReply();
@@ -74,23 +114,35 @@ export class FtpDownloader extends BaseDownloader {
     const sizeReply = await this.expectReply();
     if (sizeReply.startsWith('213')) {
       size = parseInt(sizeReply.substring(4).trim(), 10);
-      this.task.protocolExt = { type: 'ftp', host: host, port: port, restSupported: false,
-        sizeKnown: true };
+      this.task.protocolExt = {
+        type: 'ftp',
+        host: host,
+        port: port,
+        restSupported: false,
+        sizeKnown: true,
+        netFail: false,
+      };
     }
 
-    // 5. REST 断点续传支持检测（FR-0604/0605）
-    let restSupported = false;
+    // 5. REST 断点续传支持检测（FR-0604）
     const partPath = FileUtil.partPath(this.task.savePath, this.task.id, 0);
     let resumeOffset = FileUtil.fileSize(partPath);
     await this.sendCmd(`REST ${resumeOffset}`);
     const restReply = await this.expectReply();
+    let restSupported = false;
     if (restReply.startsWith('350')) {
       restSupported = true;
     } else {
       resumeOffset = 0; // 服务器不支持 REST → 从头下载
     }
-    this.task.protocolExt = { type: 'ftp', host: host, port: port,
-      restSupported: restSupported, sizeKnown: size >= 0 };
+    this.task.protocolExt = {
+      type: 'ftp',
+      host: host,
+      port: port,
+      restSupported: restSupported,
+      sizeKnown: size >= 0,
+      netFail: false,
+    };
     this.task.totalBytes = size;
     this.task.recalcProgress();
 
@@ -106,15 +158,18 @@ export class FtpDownloader extends BaseDownloader {
     }
 
     // 7. 数据通道连接 + RETR
-    this.dataFd = FileUtil.openWrite(partPath, resumeOffset === 0);
+    this.dataFile = FileUtil.openWrite(partPath, resumeOffset === 0);
+    this.dataWritten = resumeOffset;
     this.dataEnded = false;
     this.dataError = '';
-    this.dataSocket = socket.constructTCPSocketInstance();
-    this.dataSocket.on('message', (value: socket.SocketMessageInfo) => {
+    const dataSock = socket.constructTCPSocketInstance();
+    this.dataSocket = dataSock;
+    dataSock.on('message', (value: socket.SocketMessageInfo) => {
       this.onData(value.message);
     });
-    await this.dataSocket.connect({ address: { address: ep.ip, port: ep.port, family: 1 },
-      timeout: FTP_TIMEOUT_MS });
+    const dataAddr: socket.NetAddress = { address: ep.ip, port: ep.port, family: 1 };
+    const dataOpts: socket.TCPConnectOptions = { address: dataAddr, timeout: FTP_TIMEOUT_MS };
+    await dataSock.connect(dataOpts);
 
     if (restSupported && resumeOffset > 0) {
       await this.sendCmd(`REST ${resumeOffset}`);
@@ -125,7 +180,7 @@ export class FtpDownloader extends BaseDownloader {
     if (!retrReply.startsWith('1')) {
       // 550 → 文件不存在或无权限（FR-0605）
       const isNotFound = retrReply.startsWith('550');
-      cleanupData(this.dataSocket, this.dataFd);
+      this.cleanupData();
       throw new AppError(AppErrCode.E_PROTO,
         isNotFound ? '文件不存在或无权限' : '协议错误', retrReply);
     }
@@ -135,10 +190,9 @@ export class FtpDownloader extends BaseDownloader {
     this.task.receivedBytes = resumeOffset;
     this.emit('chunks');
 
-    // 8. 等待传输完成（426/226）
+    // 8. 等待传输完成（226/250）
     const finalReply = await this.expectReplyWithTimeout(DATA_TIMEOUT_MS);
-    cleanupData(this.dataSocket, this.dataFd);
-    this.dataSocket = null;
+    this.cleanupData();
     if (this.dataError.length > 0) {
       throw new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', this.dataError);
     }
@@ -181,19 +235,20 @@ export class FtpDownloader extends BaseDownloader {
   }
 
   private onData(message: ArrayBuffer): void {
-    if (message.byteLength === 0) {
+    if (message.byteLength === 0 || this.dataFile === null) {
       return;
     }
     try {
-      FileUtil.writeAt(this.dataFd, this.task.receivedBytes, message);
-      this.task.receivedBytes += message.byteLength;
+      FileUtil.writeAt(this.dataFile, this.dataWritten, message);
+      this.dataWritten += message.byteLength;
+      this.task.receivedBytes = this.dataWritten;
       if (this.task.chunks.length > 0) {
-        this.task.chunks[0].downloaded = this.task.receivedBytes;
+        this.task.chunks[0].downloaded = this.dataWritten;
       }
       this.task.recalcProgress();
       this.emit('progress');
-    } catch (e) {
-      this.dataError = `write failed: ${JSON.stringify(e)}`;
+    } catch (err) {
+      this.dataError = `write failed: ${JSON.stringify(err)}`;
     }
   }
 
@@ -203,10 +258,11 @@ export class FtpDownloader extends BaseDownloader {
         reject(new AppError(AppErrCode.E_PROTO, '协议错误', 'control channel closed'));
         return;
       }
-      this.ctrl.send({ data: `${cmd}\r\n` }).then(() => {
+      const sendOpts: socket.TCPSendOptions = { data: `${cmd}\r\n` };
+      this.ctrl.send(sendOpts).then(() => {
         resolve();
-      }).catch((e: Object) => {
-        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `send: ${JSON.stringify(e)}`));
+      }).catch((err: Object) => {
+        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `send: ${JSON.stringify(err)}`));
       });
     });
   }
@@ -234,6 +290,19 @@ export class FtpDownloader extends BaseDownloader {
     ]);
   }
 
+  private cleanupData(): void {
+    if (this.dataFile !== null) {
+      FileUtil.close(this.dataFile);
+      this.dataFile = null;
+    }
+    if (this.dataSocket !== null) {
+      this.dataSocket.close().catch((err: Object) => {
+        // 忽略
+      });
+      this.dataSocket = null;
+    }
+  }
+
   private async quit(): Promise<void> {
     try {
       await this.sendCmd('QUIT');
@@ -241,7 +310,7 @@ export class FtpDownloader extends BaseDownloader {
       if (this.ctrl !== null) {
         await this.ctrl.close();
       }
-    } catch (e) {
+    } catch (err) {
       // 忽略
     }
     this.ctrl = null;
@@ -252,12 +321,11 @@ export class FtpDownloader extends BaseDownloader {
     // ABOR + QUIT（FR-0304 / FR-0607）
     try {
       await this.sendCmd('ABOR');
-    } catch (e) {
+    } catch (err) {
       // 忽略
     }
     await this.quit();
-    cleanupData(this.dataSocket, this.dataFd);
-    this.dataSocket = null;
+    this.cleanupData();
     this.setStatus(TaskStatus.PAUSED);
   }
 
@@ -273,53 +341,11 @@ export class FtpDownloader extends BaseDownloader {
   async destroy(): Promise<void> {
     this.destroyed = true;
     await this.quit();
-    cleanupData(this.dataSocket, this.dataFd);
-    this.dataSocket = null;
+    this.cleanupData();
   }
 
   private async log(level: LogLevel, event: LogEvent, message: string): Promise<void> {
     this.task.logs.push(new TaskLog(level, event, FormatUtil.sanitize(message)));
     this.emit('log', `${level}:${event}:${message}`);
-  }
-}
-
-// PASV 响应解析：227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)
-function parsePASV(reply: string): { ip: string; port: number } | null {
-  const m = /\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)/.exec(reply);
-  if (m === null) {
-    return null;
-  }
-  const ip = `${parseInt(m[1], 10)}.${parseInt(m[2], 10)}.${parseInt(m[3], 10)}.${parseInt(m[4], 10)}`;
-  const port = parseInt(m[5], 10) * 256 + parseInt(m[6], 10);
-  return { ip: ip, port: port };
-}
-
-function cleanupData(sock: socket.TCPSocket | null, fd: number): void {
-  try {
-    fsClose(fd);
-  } catch (e) {
-    // 忽略
-  }
-  if (sock !== null) {
-    sock.close().catch(() => {
-      // 忽略
-    });
-  }
-}
-
-function ab2str(buf: ArrayBuffer): string {
-  const u8 = new Uint8Array(buf);
-  let out = '';
-  for (let i = 0; i < u8.length; i++) {
-    out += String.fromCharCode(u8[i]);
-  }
-  return out;
-}
-
-function fsClose(fd: number): void {
-  try {
-    fs.closeSync(fd);
-  } catch (e) {
-    // 忽略
   }
 }
