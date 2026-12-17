@@ -2,18 +2,17 @@
 // 元数据获取（.torrent 下载解析 / 磁力 info_hash 直连）→ tracker announce（HTTP GET）
 // → compact peers 解析（NAPI）→ peer 会话池（受并发闸门）→ piece 校验（NAPI SHA-1）
 // 范围：BEP-3 最小路径；无 DHT / UDP tracker / uTP / MSE（Out of Scope）
-import { http } from '@ohos.net.http';
+import http from '@ohos.net.http';
 import { DownloadTask } from '../model/DownloadTask';
 import { PeerInfo } from '../model/PeerInfo';
 import { BaseDownloader } from './IDownloader';
-import { TaskStatus, AppErrCode } from '../model/TaskEnums';
+import { TaskStatus, AppErrCode, LogEvent, LogLevel } from '../model/TaskEnums';
 import { AppError } from '../model/AppError';
 import { FileUtil } from '../core/FileUtil';
 import { FormatUtil } from '../core/FormatUtil';
-import { LogEvent, LogLevel } from '../model/TaskEnums';
 import { TrackerState } from '../model/ProtocolExt';
 import { NativeBridge, TorrentMeta, PeerEndpoint } from '../native/NativeBridge';
-import { PieceManager } from './PieceManager';
+import { PieceManager, BlockRequest } from './PieceManager';
 import { BtPeerSession, PeerSessionCallbacks } from './BtPeerSession';
 import { parseMagnet } from '../parser/MagnetParser';
 import { TaskLog } from '../model/TaskLog';
@@ -22,9 +21,24 @@ const MAX_PEER_SESSIONS = 4;       // 并发 peer 会话数（闸门）
 const META_TIMEOUT_MS = 60000;     // 元数据超时（FR-0906）
 const DEFAULT_TRACKERS = [         // 磁力无 tr 时的公共 tracker 兜底（FR-0902 补充）
   'http://tracker.openbittorrent.com:80/announce',
-  'udp://tracker.opentrackr.org:1337/announce', // UDP 在本版本跳过，仅记录
 ];
-const PEER_ID_PORT = 6881;
+const ANNOUNCE_PORT = 6881;
+
+function toError(e: Object): Error {
+  if (e instanceof Error) {
+    return e;
+  }
+  return new Error(JSON.stringify(e));
+}
+
+// info_hash hex → 原始字节 percent-encoding（tracker 规范要求）
+function encodeURIComponentRaw(hex: string): string {
+  let out = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    out += `%${hex.substring(i, i + 2).toUpperCase()}`;
+  }
+  return out;
+}
 
 export class BtDownloader extends BaseDownloader {
   private meta: TorrentMeta | null = null;
@@ -77,9 +91,11 @@ export class BtDownloader extends BaseDownloader {
     await this.log(LogLevel.INFO, LogEvent.ANNOUNCE, `获得 ${endpoints.length} 个候选 peer`);
 
     // 4. peer 会话池（FR-0905~0908）
-    this.allPeers = endpoints.slice(0, 32).map((ep: PeerEndpoint): PeerInfo => {
-      return new PeerInfo(ep.ip, ep.port);
-    });
+    this.allPeers = [];
+    const maxPeers = Math.min(32, endpoints.length);
+    for (let i = 0; i < maxPeers; i++) {
+      this.allPeers.push(new PeerInfo(endpoints[i].ip, endpoints[i].port));
+    }
     this.emit('peers');
     await this.runPeerSessions(meta);
     if (this.pauseRequested || this.destroyed) {
@@ -90,7 +106,7 @@ export class BtDownloader extends BaseDownloader {
     // 5. 完成判定（FR-0910）
     this.manager.closeFile();
     if (this.manager.hasAll()) {
-      await this.assemble(meta);
+      await this.assemble();
       this.setStatus(TaskStatus.COMPLETED);
     } else {
       // peer 会话全部结束但 piece 未满 → 失败（可重试续传）
@@ -121,15 +137,15 @@ export class BtDownloader extends BaseDownloader {
       this.meta = NativeBridge.parseTorrentFile(new Uint8Array(data));
       await this.log(LogLevel.INFO, LogEvent.VERIFY,
         `种子解析成功：${FormatUtil.sanitize(this.meta.name)}`);
-    } catch (e) {
-      throw new AppError(AppErrCode.E_PARSE, '种子文件无效', `${JSON.stringify(e)}`);
+    } catch (err) {
+      throw new AppError(AppErrCode.E_PARSE, '种子文件无效', `${JSON.stringify(err)}`);
     }
   }
 
   private emptyMetaFromMagnet(infoHashHex: string): TorrentMeta {
     // 磁力路径：无 piece 哈希表 → V1 记录 info_hash，pieces 为空
     // 此时无法校验/下载 piece → 实际下载需 .torrent；本版本以「元数据获取超时」语义失败
-    return {
+    const meta: TorrentMeta = {
       infoHashHex: infoHashHex,
       name: this.task.name.length > 0 ? this.task.name : `bt_${infoHashHex.substring(0, 8)}`,
       size: -1,
@@ -140,6 +156,7 @@ export class BtDownloader extends BaseDownloader {
       trackers: [],
       isPrivate: false,
     };
+    return meta;
   }
 
   private getTrackers(meta: TorrentMeta): string[] {
@@ -164,7 +181,7 @@ export class BtDownloader extends BaseDownloader {
       }
       // 兜底公共 tracker（仅 HTTP）
       for (const t of DEFAULT_TRACKERS) {
-        if (!trackers.includes(t) && t.startsWith('http')) {
+        if (!trackers.includes(t)) {
           trackers.push(t);
         }
       }
@@ -186,54 +203,46 @@ export class BtDownloader extends BaseDownloader {
     const results: PeerEndpoint[] = [];
     const states: TrackerState[] = [];
 
-    const jobs = trackers.map((tracker: string): Promise<void> => {
+    for (const tracker of trackers) {
       const sep = tracker.includes('?') ? '&' : '?';
       const url = `${tracker}${sep}info_hash=${infoHashEncoded}` +
-        `&peer_id=${encodeURIComponent(this.getPeerId())}&port=${PEER_ID_PORT}` +
+        `&peer_id=${encodeURIComponent(this.getPeerId())}&port=${ANNOUNCE_PORT}` +
         `&uploaded=0&downloaded=0&left=${left}&event=started&compact=1&numwant=50`;
-      return new Promise<void>((resolve: (v: void) => void) => {
+      try {
         const req = http.createHttp();
-        req.request(url, {
+        const options: http.HttpRequestOptions = {
           method: http.RequestMethod.GET,
           expectDataType: http.HttpDataType.ARRAY_BUFFER,
           connectTimeout: 15000,
           readTimeout: 15000,
           usingCache: false,
-        }).then((resp) => {
-          try {
-            req.destroy();
-          } catch (e) {
-            // 忽略
+        };
+        const resp: http.HttpResponse = await req.request(url, options);
+        try {
+          req.destroy();
+        } catch (err) {
+          // 忽略
+        }
+        if (resp.responseCode >= 200 && resp.responseCode < 300) {
+          const peers = NativeBridge.parseTrackerResponse(new Uint8Array(resp.result as ArrayBuffer));
+          for (const p of peers) {
+            results.push(p);
           }
-          if (resp.responseCode >= 200 && resp.responseCode < 300) {
-            try {
-              const peers = NativeBridge.parseTrackerResponse(new Uint8Array(resp.result as ArrayBuffer));
-              results.push(...peers);
-              states.push({ url: tracker, ok: true, interval: 1800, lastAnnounceAt: Date.now() });
-              this.log(LogLevel.INFO, LogEvent.ANNOUNCE,
-                `${tracker} 返回 ${peers.length} 个 peer`);
-            } catch (e) {
-              states.push({ url: tracker, ok: false, interval: 1800, lastAnnounceAt: Date.now() });
-              this.log(LogLevel.WARN, LogEvent.ANNOUNCE, `${tracker} 响应解析失败`);
-            }
-          } else {
-            states.push({ url: tracker, ok: false, interval: 1800, lastAnnounceAt: Date.now() });
-            this.log(LogLevel.WARN, LogEvent.ANNOUNCE, `${tracker} HTTP ${resp.responseCode}`);
-          }
-          resolve();
-        }).catch((e: Object) => {
-          try {
-            req.destroy();
-          } catch (e2) {
-            // 忽略
-          }
-          states.push({ url: tracker, ok: false, interval: 1800, lastAnnounceAt: Date.now() });
-          this.log(LogLevel.WARN, LogEvent.ANNOUNCE, `${tracker} 请求失败（隔离，不影响其它 tracker）`);
-          resolve();
-        });
-      });
-    });
-    await Promise.all(jobs);
+          const st: TrackerState = { url: tracker, ok: true, interval: 1800, lastAnnounceAt: Date.now() };
+          states.push(st);
+          await this.log(LogLevel.INFO, LogEvent.ANNOUNCE, `${tracker} 返回 ${peers.length} 个 peer`);
+        } else {
+          const st: TrackerState = { url: tracker, ok: false, interval: 1800, lastAnnounceAt: Date.now() };
+          states.push(st);
+          await this.log(LogLevel.WARN, LogEvent.ANNOUNCE, `${tracker} HTTP ${resp.responseCode}`);
+        }
+      } catch (err) {
+        // tracker 失败隔离（FR-0904）：单个失败不影响其它 tracker
+        const st: TrackerState = { url: tracker, ok: false, interval: 1800, lastAnnounceAt: Date.now() };
+        states.push(st);
+        await this.log(LogLevel.WARN, LogEvent.ANNOUNCE, `${tracker} 请求失败（隔离处理）`);
+      }
+    }
     if (this.task.protocolExt.type === 'bt') {
       this.task.protocolExt.trackers = states;
     }
@@ -250,51 +259,52 @@ export class BtDownloader extends BaseDownloader {
     if (this.manager === null) {
       return;
     }
+    const self = this;
     const cbs: PeerSessionCallbacks = {
       onBitfield: (peer: PeerInfo, bitfield: Uint8Array) => {
         // 统计对端进度（FR-0403）
+        const total = Math.floor(self.piecesRaw.length / 20);
         let count = 0;
-        for (let i = 0; i < this.piecesRaw.length / 20; i++) {
+        for (let i = 0; i < total; i++) {
           if ((bitfield[i >> 3] & (0x80 >> (i & 7))) !== 0) {
             count++;
           }
         }
-        const total = this.piecesRaw.length / 20;
         peer.peerProgress = total > 0 ? Math.floor(count * 100 / total) : 0;
         peer.isSeeder = count >= total;
-        this.emit('peers');
+        self.emit('peers');
       },
       onHave: (peer: PeerInfo, pieceIndex: number) => {
         // have 事件仅记录
-        this.emit('peers');
+        self.emit('peers');
       },
       onBlock: (peer: PeerInfo, pieceIndex: number, begin: number, block: Uint8Array) => {
-        if (this.manager === null) {
+        if (self.manager === null) {
           return;
         }
-        const st = this.manager.addBlock(pieceIndex, begin, block);
+        const st = self.manager.addBlock(pieceIndex, begin, block);
         if (st === 'verify') {
-          const ok = this.manager.verifyAndStore(this.piecesRaw);
+          const ok = self.manager.verifyAndStore(self.piecesRaw);
           if (ok) {
-            this.emit('chunks');
-            this.emit('progress');
+            self.emit('chunks');
+            self.emit('progress');
           } else {
-            this.manager.discardCurrent();
-            this.log(LogLevel.WARN, LogEvent.VERIFY, `piece ${pieceIndex} 校验失败，重新下载`);
+            self.manager.discardCurrent();
+            self.log(LogLevel.WARN, LogEvent.VERIFY, `piece ${pieceIndex} 校验失败，重新下载`);
           }
         }
         peer.downloadSpeed = block.length; // 简化实时速度（最近块大小）
-        this.emit('peers');
+        self.emit('peers');
       },
       onClosed: (peer: PeerInfo, reason: string) => {
-        this.log(LogLevel.WARN, LogEvent.DISCONNECT,
+        self.log(LogLevel.WARN, LogEvent.DISCONNECT,
           `peer ${peer.ip}:${peer.port} 断开：${reason}`);
       },
-      requestNextBlock: (peer: PeerInfo) => {
-        if (this.manager === null) {
+      requestNextBlock: (peer: PeerInfo): BlockRequest | null => {
+        if (self.manager === null) {
           return null;
         }
-        return this.manager.nextBlockRequest();
+        return self.manager.nextBlockRequest();
       },
       localBitfield: (): Uint8Array => {
         // 本版本不发位图（空 bitfield 合法，仅发 interested）
@@ -307,7 +317,8 @@ export class BtDownloader extends BaseDownloader {
     const runNextSession = async (): Promise<void> => {
       while (cursor < this.allPeers.length && this.manager !== null &&
         !this.manager.hasAll() && !this.pauseRequested && !this.destroyed) {
-        const peer = this.allPeers[cursor++];
+        const peer = this.allPeers[cursor];
+        cursor++;
         const session = new BtPeerSession(peer, meta.infoHashHex, this.getPeerId(), cbs);
         this.sessions.push(session);
         await session.run();
@@ -316,7 +327,7 @@ export class BtDownloader extends BaseDownloader {
     };
     const runners: Promise<void>[] = [];
     for (let i = 0; i < MAX_PEER_SESSIONS; i++) {
-      runners.push(runNextSession().catch(() => {
+      runners.push(runNextSession().catch((err: Object) => {
         // 会话失败继续下一个 peer（失败隔离）
       }));
     }
@@ -324,7 +335,7 @@ export class BtDownloader extends BaseDownloader {
   }
 
   // —— 完成组装（FR-0910）——
-  private async assemble(meta: TorrentMeta): Promise<void> {
+  private async assemble(): Promise<void> {
     await this.log(LogLevel.INFO, LogEvent.VERIFY, '全部 piece 校验通过，开始组装文件');
     const finalFile = FileUtil.finalPath(this.task.savePath, this.task.name);
     const merged = FileUtil.mergeParts(this.task.savePath, this.task.id, 1, finalFile);
@@ -336,16 +347,17 @@ export class BtDownloader extends BaseDownloader {
   private fetchBinary(url: string): Promise<ArrayBuffer> {
     return new Promise<ArrayBuffer>((resolve: (v: ArrayBuffer) => void, reject: (e: Object) => void) => {
       const req = http.createHttp();
-      req.request(url, {
+      const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: META_TIMEOUT_MS,
         readTimeout: META_TIMEOUT_MS,
         usingCache: false,
-      }).then((resp) => {
+      };
+      req.request(url, options).then((resp: http.HttpResponse) => {
         try {
           req.destroy();
-        } catch (e) {
+        } catch (err) {
           // 忽略
         }
         if (resp.responseCode < 200 || resp.responseCode >= 300) {
@@ -354,13 +366,13 @@ export class BtDownloader extends BaseDownloader {
           return;
         }
         resolve(resp.result as ArrayBuffer);
-      }).catch((e: Object) => {
+      }).catch((err: Object) => {
         try {
           req.destroy();
-        } catch (e2) {
+        } catch (err2) {
           // 忽略
         }
-        reject(new AppError(AppErrCode.E_NET, '无法获取种子元数据', `${JSON.stringify(e)}`));
+        reject(new AppError(AppErrCode.E_NET, '无法获取种子元数据', `${JSON.stringify(err)}`));
       });
     });
   }
@@ -401,13 +413,4 @@ export class BtDownloader extends BaseDownloader {
     this.task.logs.push(new TaskLog(level, event, FormatUtil.sanitize(message)));
     this.emit('log', `${level}:${event}:${message}`);
   }
-}
-
-// info_hash hex → 原始字节 percent-encoding（tracker 规范要求）
-function encodeURIComponentRaw(hex: string): string {
-  let out = '';
-  for (let i = 0; i < hex.length; i += 2) {
-    out += `%${hex.substring(i, i + 2).toUpperCase()}`;
-  }
-  return out;
 }
