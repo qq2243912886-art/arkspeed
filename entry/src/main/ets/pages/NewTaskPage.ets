@@ -2,8 +2,7 @@
 // 输入/粘贴链接 → 解析（15s 超时）→ 元数据展示（类型/文件名/大小/目录）→ 开始下载
 import router from '@ohos.router';
 import { promptAction } from '@kit.ArkUI';
-import { pasteboard } from '@kit.BasicServicesKit';
-import { AppContext } from '../core/AppContext';
+import { pasteboard } from '@kit.BasicServicesKit';import { AppContext } from '../core/AppContext';
 import { parseLink, ParsedLink } from '../parser/LinkParser';
 import { probeHttpMeta } from '../parser/HttpMetaParser';
 import { PathPlanner } from '../core/PathPlanner';
@@ -97,10 +96,7 @@ struct NewTaskPage {
           if (name.length === 0) {
             name = '未命名文件';
           }
-          // m3u8/MPD 内容规则判定（FR-0103/0104 兜底）
-          if (probe.isHtml && looksLikeM3u8Content(String(probe.fileName))) {
-            link.type = 'hls';
-          }
+          // probe 失败/成功均保留静态解析结果（m3u8 内容规则判定由 HlsDownloader 兜底）
         } catch (e) {
           // probe 失败：保留静态解析结果
         }
@@ -126,10 +122,15 @@ struct NewTaskPage {
 
   private async pasteFromClipboard(): Promise<void> {
     try {
-      const data = await pasteboard.getData();
-      if (typeof data === 'string') {
-        this.input = data;
-        this.doParse();
+      // 官方 API：getSystemPasteboard().getPasteData() → PasteData.getRecord(i).toPlainText()
+      const pasteData = await pasteboard.getSystemPasteboard().getPasteData();
+      const count = pasteData.getRecordCount();
+      if (count > 0) {
+        const text = pasteData.getRecord(0).toPlainText();
+        if (text.length > 0) {
+          this.input = text;
+          this.doParse();
+        }
       }
     } catch (e) {
       promptAction.showToast({ message: '剪贴板为空' });
