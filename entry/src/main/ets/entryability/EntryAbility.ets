@@ -1,9 +1,12 @@
 // ArkSpeed 入口 Ability（设计文档 §2.1 EntryAbility）
 // onCreate：AppContext 初始化 + 任务恢复（FR-1104）；分享接收转发（FR-0209）
 // onBackground/onDestroy：强制 flush（§7.2 第 3 条）
-import { AbilityConstant, Want } from '@kit.AbilityKit';
-import { UIAbility, window } from '@kit.ArkUI';
+import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { DownloadTask } from '../model/DownloadTask';
+import { TaskStatus } from '../model/TaskEnums';
 import { AppContext } from '../core/AppContext';
 
 const DOMAIN = 0x0000;
@@ -38,7 +41,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    windowStage.loadContent('pages/Index', (err) => {
+    windowStage.loadContent('pages/Index', (err: BusinessError) => {
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));
         return;
@@ -50,9 +53,10 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     // 后台保活申请（NFR-11）+ 强制 flush（§7.2）
     const appCtx = AppContext.getInstance();
-    const hasRunning = appCtx.engine.allTasks().some((t) => t.status === 'running');
+    const hasRunning = appCtx.engine.allTasks().some((t: DownloadTask): boolean =>
+      t.status === TaskStatus.RUNNING);
     if (hasRunning) {
-      appCtx.keeper.acquire().then((ok: boolean) => {
+      appCtx.keeper.acquire(this.context).then((ok: boolean) => {
         if (!ok) {
           // 申请失败 → 全部 running 任务 pause（§6.6 降级路径）
           appCtx.engine.applyConcurrencyChange();
