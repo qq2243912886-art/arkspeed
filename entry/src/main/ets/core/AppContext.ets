@@ -1,6 +1,6 @@
 // ArkSpeed 核心 - 全局单例容器（设计文档 §2.1 core/AppContext.ets）
 // 装配 engine/store/settings/monitor/keeper 与生命周期
-import { context } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { EventBus } from './EventBus';
 import { TaskEngine } from './TaskEngine';
 import { TaskStore } from './TaskStore';
@@ -22,7 +22,7 @@ export class AppContext {
   settings: SettingsStore = new SettingsStore();
   monitor: NetworkMonitor = new NetworkMonitor();
   keeper: BackgroundKeeper = new BackgroundKeeper();
-  appContext: context.Context | null = null;
+  appContext: common.UIAbilityContext | null = null;
   restored: boolean = false;
 
   static getInstance(): AppContext {
@@ -33,7 +33,7 @@ export class AppContext {
   }
 
   // EntryAbility.onCreate 调用：初始化持久层 → 恢复任务 → 绑定引擎 → 启动监测/定时器
-  async initialize(appContext: context.Context): Promise<void> {
+  async initialize(appContext: common.UIAbilityContext): Promise<void> {
     if (this.restored) {
       return;
     }
