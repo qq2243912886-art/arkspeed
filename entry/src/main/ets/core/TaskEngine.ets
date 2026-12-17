@@ -186,7 +186,7 @@ export class TaskEngine {
       return;
     }
     const d = this.downloaders.get(taskId);
-    if (d !== null) {
+    if (d !== undefined) {
       d.pause().catch((e: Object) => {
         console.warn(`[TaskEngine] pause error: ${JSON.stringify(e)}`);
       });
@@ -229,7 +229,7 @@ export class TaskEngine {
     }
     const task = this.tasks[idx];
     const d = this.downloaders.get(taskId);
-    if (d !== null) {
+    if (d !== undefined) {
       await d.destroy();
       this.downloaders.delete(taskId);
     }
@@ -279,7 +279,7 @@ export class TaskEngine {
     for (const t of this.tasks) {
       if (t.status === TaskStatus.RUNNING) {
         const d = this.downloaders.get(t.id);
-        if (d !== null) {
+        if (d !== undefined) {
           d.pause().catch(() => {
             // 已由下方状态覆写
           });
