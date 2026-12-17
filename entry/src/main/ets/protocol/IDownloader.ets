@@ -8,7 +8,7 @@ export type DownloaderEvent =
 
 export type DownloaderCallback = (payload: TaskEventPayload) => void;
 
-// IDownloader 实现基类：提供事件派发与状态转移公共逻辑
+// IDownloader 实现基类：提供事件派发与状态转移公共逻辑 + 生命周期抽象方法
 export abstract class BaseDownloader {
   protected task: DownloadTask;
   private listeners: Map<string, DownloaderCallback[]> = new Map();
@@ -22,6 +22,13 @@ export abstract class BaseDownloader {
   getTask(): DownloadTask {
     return this.task;
   }
+
+  // —— 生命周期抽象方法（TaskEngine 经 BaseDownloader 静态类型调用）——
+  abstract start(): Promise<void>;
+  abstract pause(): Promise<void>;
+  abstract resume(): Promise<void>;
+  abstract retry(): Promise<void>;
+  abstract destroy(): Promise<void>;
 
   on(event: DownloaderEvent, cb: DownloaderCallback): void {
     let arr = this.listeners.get(event);
@@ -41,8 +48,8 @@ export abstract class BaseDownloader {
     for (const cb of arr) {
       try {
         cb(payload);
-      } catch (e) {
-        console.warn(`[Downloader] listener error: ${JSON.stringify(e)}`);
+      } catch (err) {
+        console.warn(`[Downloader] listener error: ${JSON.stringify(err)}`);
       }
     }
   }
