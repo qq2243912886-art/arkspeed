@@ -44,7 +44,10 @@ struct Index {
     if (AppContext.pendingSharedUrl.length > 0) {
       const url = AppContext.pendingSharedUrl;
       AppContext.pendingSharedUrl = '';
-      router.pushUrl({ url: 'pages/NewTaskPage', params: { sharedUrl: url } });
+      const routeOpts: router.RouterOptions = { url: 'pages/NewTaskPage' };
+      const routeParams: Record<string, Object> = { 'sharedUrl': url };
+      routeOpts.params = routeParams;
+      router.pushUrl(routeOpts);
     }
   }
 
@@ -138,15 +141,16 @@ struct Index {
       }
       this.tick();
     };
+    const dialogButtons: Array<promptAction.Button> = [
+      { text: '取消', color: '#8A94A6' },
+      { text: '删除', color: '#E5484D' },
+    ];
     promptAction.showDialog({
       title: '批量删除',
       message: `确定删除选中的 ${ids.length} 个任务吗？（不删除文件）`,
-      buttons: [
-        { text: '取消', color: '#8A94A6' },
-        { text: '删除', color: '#E5484D' },
-      ],
-    }).then((idx: number) => {
-      if (idx === 1) {
+      buttons: dialogButtons,
+    }).then((res: promptAction.ShowDialogSuccessResponse) => {
+      if (res.index === 1) {
         doBatch();
       }
     }).catch(() => {
@@ -213,49 +217,54 @@ struct Index {
               }
             })
             List() {
-              ForEach(this.filtered(), (t: DownloadTask) => {
-                Column() {
-                  Row() {
-                    if (this.selectMode) {
-                      Checkbox({ name: t.id })
-                        .select(this.selectedIds.includes(t.id))
-                        .onChange((v: boolean) => {
-                          this.toggleSelect(t.id);
-                        })
-                        .margin({ right: 8 })
-                    }
-                    TaskCard({
-                      task: t,
-                      onSelect: (id: string) => {
-                        if (this.selectMode) {
-                          this.toggleSelect(id);
-                        } else {
-                          router.pushUrl({ url: 'pages/TaskDetailPage', params: { taskId: id } });
-                        }
-                      },
-                      onPause: (id: string) => {
-                        this.pauseTask(id);
-                      },
-                      onResume: (id: string) => {
-                        this.resumeTask(id);
-                      },
-                      onRetry: (id: string) => {
-                        this.retryTask(id);
-                      },
-                      onDelete: (id: string) => {
-                        this.requestDelete(id);
+              ListItem() {
+                ForEach(this.filtered(), (t: DownloadTask) => {
+                  Column() {
+                    Row() {
+                      if (this.selectMode) {
+                        Checkbox({ name: t.id })
+                          .select(this.selectedIds.includes(t.id))
+                          .onChange((v: boolean) => {
+                            this.toggleSelect(t.id);
+                          })
+                          .margin({ right: 8 })
                       }
-                    })
+                      TaskCard({
+                        task: t,
+                        onSelect: (id: string) => {
+                          if (this.selectMode) {
+                            this.toggleSelect(id);
+                          } else {
+                            const detailOpts: router.RouterOptions = { url: 'pages/TaskDetailPage' };
+                            const detailParams: Record<string, Object> = { 'taskId': id };
+                            detailOpts.params = detailParams;
+                            router.pushUrl(detailOpts);
+                          }
+                        },
+                        onPause: (id: string) => {
+                          this.pauseTask(id);
+                        },
+                        onResume: (id: string) => {
+                          this.resumeTask(id);
+                        },
+                        onRetry: (id: string) => {
+                          this.retryTask(id);
+                        },
+                        onDelete: (id: string) => {
+                          this.requestDelete(id);
+                        }
+                      })
+                    }
+                    .width('100%')
                   }
-                  .width('100%')
-                }
-                .gesture(LongPressGesture()
-                  .onAction(() => {
-                    this.selectMode = true;
-                    this.toggleSelect(t.id);
-                  }))
-                  .margin({ bottom: 10 })
-              }, (t: DownloadTask) => `${t.id}_${t.status}_${t.progress}_${t.speedBps}`)
+                  .gesture(LongPressGesture()
+                    .onAction(() => {
+                      this.selectMode = true;
+                      this.toggleSelect(t.id);
+                    }))
+                    .margin({ bottom: 10 })
+                }, (t: DownloadTask) => `${t.id}_${t.status}_${t.progress}_${t.speedBps}`)
+              }
             }
             .layoutWeight(1)
             .width('100%')
