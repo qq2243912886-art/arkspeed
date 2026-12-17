@@ -2,6 +2,7 @@
 // 基本信息（脱敏链接/路径/大小/平均速度）+ 协议详情区（按 type 切换）+ LogPanel + 操作按钮
 import router from '@ohos.router';
 import { promptAction } from '@kit.ArkUI';
+import { Want } from '@kit.AbilityKit';
 import { AppContext } from '../core/AppContext';
 import { DownloadTask } from '../model/DownloadTask';
 import { TaskStatus } from '../model/TaskEnums';
@@ -11,6 +12,9 @@ import { PeerList } from '../components/PeerList';
 import { SegProgress } from '../components/SegProgress';
 import { LogPanel } from '../components/LogPanel';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { TaskLog } from '../model/TaskLog';
+import { ChunkInfo } from '../model/ChunkInfo';
+import { ChunkStatus } from '../model/TaskEnums';
 import { TaskEvent, TaskEventPayload } from '../core/EventBus';
 
 @Entry
@@ -18,7 +22,7 @@ import { TaskEvent, TaskEventPayload } from '../core/EventBus';
 struct TaskDetailPage {
   @State task: DownloadTask | null = null;
   @State refreshTick: number = 0;
-  @State logs: Array<Object> = [];
+  @State logs: TaskLog[] = [];
   @State showDeleteDialog: boolean = false;
   @State deleteWithFile: boolean = false;
   private taskId: string = '';
@@ -66,7 +70,7 @@ struct TaskDetailPage {
     const t = this.appCtx.engine.allTasks().find((x: DownloadTask) => x.id === this.taskId);
     this.task = t !== undefined ? t : null;
     if (this.task !== null) {
-      this.logs = this.task.logs.lastN(200) as Array<Object>; // 最近 200 条（FR-0405）
+      this.logs = this.task.logs.lastN(200); // 最近 200 条（FR-0405）
     }
     this.refreshTick++;
   }
@@ -211,7 +215,7 @@ struct TaskDetailPage {
 
               // 日志面板（FR-0405）
               Column() {
-                LogPanel({ logs: this.logs as unknown as Array<Object> })
+                LogPanel({ logs: this.logs })
               }
               .width('100%')
               .padding(14)
@@ -293,7 +297,7 @@ struct TaskDetailPage {
     if (this.task === null) {
       return 0;
     }
-    return this.task.chunks.filter((c) => c.status === 'done').length;
+    return this.task.chunks.filter((c: ChunkInfo): boolean => c.status === ChunkStatus.DONE).length;
   }
 
   private reverify(): void {
@@ -316,22 +320,22 @@ struct TaskDetailPage {
   }
 
   private shareFile(): void {
-    // 系统分享面板（FR-0406）
+    // 系统分享面板（FR-0406）：构造 Want 调 startAbility
     try {
-      const want = {
-        action: 'ohos.want.action.sendData',
-        type: 'text/plain',
-        parameters: {
-          'ohos.want.action.text': `${this.task !== null ? this.task.savePath : ''}/${this.task !== null ? this.task.name : ''}`,
-        },
+      if (this.appCtx.appContext === null || this.task === null) {
+        return;
+      }
+      const shareText = `${this.task.savePath}/${this.task.name}`;
+      const params: Record<string, Object> = {
+        'ohos.want.action.text': shareText,
       };
-      // 通过 context.startAbility 分享文件路径文本
-      this.appCtx.appContext?.startAbility({
+      const want: Want = {
         action: 'ohos.want.action.sendData',
         type: 'text/plain',
-        parameters: want.parameters,
-      } as Record<string, Object>);
-    } catch (e) {
+        parameters: params,
+      };
+      this.appCtx.appContext.startAbility(want);
+    } catch (err) {
       // 静默
     }
   }
