@@ -1,20 +1,57 @@
 // ArkSpeed 协议层 - HTTP/HTTPS 多连接分段下载器（设计文档 §5.2，FR-0501~0510）
 // probe（HEAD → GET Range 0-0 降级）→ 分段规划（并发闸门）→ 流式写盘 → 重试退避 → 合并
-import { http } from '@ohos.net.http';
+import http from '@ohos.net.http';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { DownloadTask } from '../model/DownloadTask';
 import { ChunkInfo } from '../model/ChunkInfo';
 import { BaseDownloader } from './IDownloader';
-import { ChunkKind, ChunkStatus, TaskStatus, AppErrCode } from '../model/TaskEnums';
+import { ChunkKind, ChunkStatus, TaskStatus, AppErrCode, LogEvent, LogLevel } from '../model/TaskEnums';
 import { AppError } from '../model/AppError';
 import { FileUtil } from '../core/FileUtil';
 import { FormatUtil } from '../core/FormatUtil';
-import { LogEvent, LogLevel } from '../model/TaskEnums';
 import { makeHttpExt } from '../model/ProtocolExt';
+import { TaskLog } from '../model/TaskLog';
 
 const CHUNK_MIN_SIZE = 1024 * 1024; // 分段下限 1 MiB
 const RETRY_DELAYS_MS = [1000, 2000, 4000]; // FR-0504 退避
-const MAX_REDIRECTS = 5;
+
+export interface HttpProbeOutcome {
+  acceptRanges: boolean;
+  contentLength: number;
+  fileName: string;
+}
+
+// arkts-limited-throw：仅允许抛 Error 系类型
+function toError(e: Object): Error {
+  if (e instanceof Error) {
+    return e;
+  }
+  return new Error(JSON.stringify(e));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve: (v: void) => void) => {
+    setTimeout(() => {
+      resolve();
+    }, ms);
+  });
+}
+
+function extractFileName(contentDisposition: string): string {
+  const starMatch = /filename\*\s*=\s*([^;]+)/i.exec(contentDisposition);
+  if (starMatch !== null) {
+    const v = starMatch[1].trim();
+    const quoteIdx = v.indexOf("''");
+    const encoded = quoteIdx >= 0 ? v.substring(quoteIdx + 2) : v;
+    try {
+      return decodeURIComponent(encoded.replace(/^"|"$/g, ''));
+    } catch (err) {
+      return encoded.replace(/^"|"$/g, '');
+    }
+  }
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(contentDisposition);
+  return plain !== null ? plain[1].trim() : '';
+}
 
 export class HttpDownloader extends BaseDownloader {
   private perTaskConcurrency: number;
@@ -29,16 +66,17 @@ export class HttpDownloader extends BaseDownloader {
   async probe(): Promise<HttpProbeOutcome> {
     const outcome: HttpProbeOutcome = { acceptRanges: false, contentLength: -1, fileName: '' };
     // 1. HEAD
+    const headOptions: http.HttpRequestOptions = {
+      method: http.RequestMethod.HEAD,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: 15000,
+      readTimeout: 15000,
+      usingCache: false,
+    };
     try {
       const req = http.createHttp();
       try {
-        const resp = await req.request(this.task.url, {
-          method: http.RequestMethod.HEAD,
-          expectDataType: http.HttpDataType.STRING,
-          connectTimeout: 15000,
-          readTimeout: 15000,
-          usingCache: false,
-        });
+        const resp: http.HttpResponse = await req.request(this.task.url, headOptions);
         if (resp.responseCode >= 200 && resp.responseCode < 300) {
           outcome.acceptRanges = String(resp.header['Accept-Ranges'] ?? '') === 'bytes';
           const cl = resp.header['Content-Length'];
@@ -55,22 +93,23 @@ export class HttpDownloader extends BaseDownloader {
       } finally {
         req.destroy();
       }
-    } catch (e) {
+    } catch (err) {
       // HEAD 失败 → 降级
     }
 
-    // 2. GET Range: bytes=0-0
+    // 2. GET Range: bytes=0-0（206 → 支持 Range；Content-Range 提取总长）
+    const rangeOptions: http.HttpRequestOptions = {
+      method: http.RequestMethod.GET,
+      header: { 'Range': 'bytes=0-0' } as Record<string, string>,
+      expectDataType: http.HttpDataType.ARRAY_BUFFER,
+      connectTimeout: 15000,
+      readTimeout: 15000,
+      usingCache: false,
+    };
     try {
       const req = http.createHttp();
       try {
-        const resp = await req.request(this.task.url, {
-          method: http.RequestMethod.GET,
-          header: { 'Range': 'bytes=0-0' },
-          expectDataType: http.HttpDataType.ARRAY_BUFFER,
-          connectTimeout: 15000,
-          readTimeout: 15000,
-          usingCache: false,
-        });
+        const resp: http.HttpResponse = await req.request(this.task.url, rangeOptions);
         if (resp.responseCode === 206) {
           outcome.acceptRanges = true;
           const cr = String(resp.header['Content-Range'] ?? '');
@@ -91,7 +130,7 @@ export class HttpDownloader extends BaseDownloader {
       } finally {
         req.destroy();
       }
-    } catch (e) {
+    } catch (err) {
       return outcome;
     }
   }
@@ -139,50 +178,42 @@ export class HttpDownloader extends BaseDownloader {
     this.emit('chunks');
 
     // 并发闸门：活跃连接数 ≤ perTaskConcurrency（NFR-03）
-    let active = 0;
-    const pending = this.task.chunks.filter((c: ChunkInfo) => c.status !== ChunkStatus.DONE);
+    const pending = this.task.chunks.filter((c: ChunkInfo): boolean => c.status !== ChunkStatus.DONE);
+    let cursor = 0;
+    const runNext = async (): Promise<void> => {
+      while (cursor < pending.length && !this.pauseRequested && !this.destroyed) {
+        const chunk = pending[cursor++];
+        try {
+          await this.runChunk(chunk);
+        } catch (err) {
+          if (!this.pauseRequested && !this.destroyed) {
+            throw err;
+          }
+        }
+      }
+    };
     const runners: Promise<void>[] = [];
-    const gate = this.makeGate(pending, (): number => this.perTaskConcurrency, runners);
-    await Promise.all(gate);
+    for (let i = 0; i < this.perTaskConcurrency; i++) {
+      const p = runNext().catch((err: Object) => {
+        if (!this.pauseRequested && !this.destroyed) {
+          throw toError(err);
+        }
+      });
+      runners.push(p);
+    }
+    await Promise.all(runners);
 
     if (this.pauseRequested || this.destroyed) {
       return; // pause 路径：状态由 pause() 设置
     }
 
     // 长度校验（FR-0509）
-    const totalWritten = this.task.chunks.reduce((acc: number, c: ChunkInfo) => acc + c.downloaded, 0);
+    const totalWritten = this.task.chunks.reduce((acc: number, c: ChunkInfo): number => acc + c.downloaded, 0);
     if (totalWritten !== size) {
       throw new AppError(AppErrCode.E_SIZE_CHECK, '文件大小校验失败',
         `written=${totalWritten} expect=${size}`);
     }
     await this.mergeAndComplete(nChunks);
-  }
-
-  private makeGate(chunks: ChunkInfo[], limit: () => number,
-    runners: Promise<void>[]): Promise<void>[] {
-    // 简单滑动窗口：并发执行 chunks，任一完成即取下一个
-    const all: Promise<void>[] = [];
-    let cursor = 0;
-    const runNext = (): Promise<void> => {
-      if (cursor >= chunks.length || this.pauseRequested || this.destroyed) {
-        return Promise.resolve();
-      }
-      const chunk = chunks[cursor++];
-      const p = this.runChunk(chunk).then(() => {
-        return runNext();
-      }).catch((e: Object) => {
-        // chunk 已在 runChunk 内重试耗尽 → 任务失败
-        if (!this.pauseRequested && !this.destroyed) {
-          throw e;
-        }
-      });
-      all.push(p);
-      return p;
-    };
-    for (let i = 0; i < limit(); i++) {
-      runNext();
-    }
-    return all;
   }
 
   // 单分块执行 + 重试退避（FR-0504：1s/2s/4s ≤3 次；4xx 不重试 FR-0508）
@@ -194,24 +225,24 @@ export class HttpDownloader extends BaseDownloader {
         chunk.status = ChunkStatus.DONE;
         this.emit('chunks');
         return;
-      } catch (e) {
+      } catch (err) {
         if (this.pauseRequested || this.destroyed) {
           return;
         }
-        if (e instanceof AppError && ((e as AppError).code === AppErrCode.E_HTTP_STATUS ||
-          (e as AppError).code === AppErrCode.E_SSL)) {
+        if (err instanceof AppError && ((err as AppError).code === AppErrCode.E_HTTP_STATUS ||
+          (err as AppError).code === AppErrCode.E_SSL)) {
           chunk.status = ChunkStatus.FAILED;
-          this.failTask(e as AppError);
-          throw e;
+          this.failTask(err as AppError);
+          throw err;
         }
         chunk.retryCount++;
-        chunk.lastError = `${JSON.stringify(e)}`;
+        chunk.lastError = `${JSON.stringify(err)}`;
         if (chunk.retryCount > RETRY_DELAYS_MS.length) {
           chunk.status = ChunkStatus.FAILED;
-          const err = new AppError(AppErrCode.E_NET, '网络错误，请稍后重试',
+          const failure = new AppError(AppErrCode.E_NET, '网络错误，请稍后重试',
             `chunk#${chunk.index} retries exhausted`);
-          this.failTask(err);
-          throw err;
+          this.failTask(failure);
+          throw failure;
         }
         await this.log(LogLevel.WARN, LogEvent.RETRY,
           `分段 ${chunk.index} 第 ${chunk.retryCount} 次重试`);
@@ -224,13 +255,14 @@ export class HttpDownloader extends BaseDownloader {
   private downloadChunk(chunk: ChunkInfo): Promise<void> {
     return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
       const partPath = FileUtil.partPath(this.task.savePath, this.task.id, chunk.index);
-      let fd = 0;
+      let file: fs.File | null = null;
       try {
-        fd = FileUtil.openWrite(partPath, chunk.downloaded === 0);
-      } catch (e) {
-        reject(new AppError(AppErrCode.E_FILE, '文件读写失败', `open part failed: ${JSON.stringify(e)}`));
+        file = FileUtil.openWrite(partPath, chunk.downloaded === 0);
+      } catch (err) {
+        reject(new AppError(AppErrCode.E_FILE, '文件读写失败', `open part failed: ${JSON.stringify(err)}`));
         return;
       }
+      const opened: fs.File = file;
 
       const req = http.createHttp();
       this.requesters.set(chunk.index, req);
@@ -242,22 +274,18 @@ export class HttpDownloader extends BaseDownloader {
           return;
         }
         try {
-          FileUtil.writeAt(fd, rangeStart + chunk.downloaded, data);
+          FileUtil.writeAt(opened, rangeStart + chunk.downloaded, data);
           chunk.downloaded += data.byteLength;
           this.task.receivedBytes += data.byteLength;
           this.task.recalcProgress();
           this.emit('progress');
-        } catch (e) {
+        } catch (err) {
           aborted.value = true;
-          reject(new AppError(AppErrCode.E_FILE, '文件读写失败', `write failed: ${JSON.stringify(e)}`));
+          reject(new AppError(AppErrCode.E_FILE, '文件读写失败', `write failed: ${JSON.stringify(err)}`));
         }
       });
       req.on('dataEnd', () => {
-        try {
-          fsClose(fd);
-        } catch (e) {
-          // 忽略
-        }
+        FileUtil.close(opened);
         this.requesters.delete(chunk.index);
         if (aborted.value) {
           return;
@@ -269,15 +297,15 @@ export class HttpDownloader extends BaseDownloader {
         }
         resolve();
       });
-      req.requestInStream(this.task.url, {
+
+      const streamOptions: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
-        header: {
-          'Range': `bytes=${rangeStart}-${chunk.endByte}`,
-        },
+        header: { 'Range': `bytes=${rangeStart}-${chunk.endByte}` } as Record<string, string>,
         connectTimeout: 15000,
         readTimeout: 60000,
         usingCache: false,
-      }).then((code: number) => {
+      };
+      req.requestInStream(this.task.url, streamOptions).then((code: number) => {
         if (code === 206 || code === 200) {
           if (code === 200 && rangeStart !== chunk.startByte) {
             // 服务器忽略 Range 返回 200 全量 → 重置该分段重来（§5.2 要点 3）
@@ -288,25 +316,18 @@ export class HttpDownloader extends BaseDownloader {
         aborted.value = true;
         try {
           req.destroy();
-        } catch (e) {
+        } catch (err) {
           // 忽略
         }
-        fsClose(fd);
+        FileUtil.close(opened);
         this.requesters.delete(chunk.index);
-        if (code >= 400 && code < 500) {
-          reject(new AppError(AppErrCode.E_HTTP_STATUS, `服务器错误（HTTP ${code}）`, `chunk#${chunk.index}`));
-        } else {
-          reject(new AppError(AppErrCode.E_HTTP_STATUS, `服务器错误（HTTP ${code}）`, `chunk#${chunk.index} 5xx`));
-        }
-      }).catch((e: Object) => {
+        reject(new AppError(AppErrCode.E_HTTP_STATUS, `服务器错误（HTTP ${code}）`, `chunk#${chunk.index}`));
+      }).catch((err: Object) => {
         aborted.value = true;
-        try {
-          fsClose(fd);
-        } catch (e2) {
-          // 忽略
-        }
+        FileUtil.close(opened);
         this.requesters.delete(chunk.index);
-        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `chunk#${chunk.index}: ${JSON.stringify(e)}`));
+        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试',
+          `chunk#${chunk.index}: ${JSON.stringify(err)}`));
       });
     });
   }
@@ -317,17 +338,19 @@ export class HttpDownloader extends BaseDownloader {
     chunk.downloaded = FileUtil.fileSize(FileUtil.partPath(this.task.savePath, this.task.id, 0));
     this.task.chunks = [chunk];
     this.emit('chunks');
-    while (!this.pauseRequested && !this.destroyed && chunk.status !== ChunkStatus.DONE) {
+    let done = false;
+    while (!this.pauseRequested && !this.destroyed && !done) {
       try {
         await this.downloadChunk(chunk);
         chunk.status = ChunkStatus.DONE;
-      } catch (e) {
+        done = true;
+      } catch (err) {
         if (this.pauseRequested || this.destroyed) {
           return;
         }
         chunk.retryCount++;
         if (chunk.retryCount > RETRY_DELAYS_MS.length) {
-          throw e;
+          throw toError(err);
         }
         await sleep(RETRY_DELAYS_MS[chunk.retryCount - 1]);
       }
@@ -353,11 +376,11 @@ export class HttpDownloader extends BaseDownloader {
       this.task.recalcProgress();
       await this.log(LogLevel.INFO, LogEvent.VERIFY, `文件合并完成：${FormatUtil.sanitize(this.task.name)}`);
       this.setStatus(TaskStatus.COMPLETED);
-    } catch (e) {
-      if (e instanceof AppError) {
-        throw e;
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
       }
-      throw new AppError(AppErrCode.E_FILE, '文件读写失败', `merge: ${JSON.stringify(e)}`);
+      throw new AppError(AppErrCode.E_FILE, '文件读写失败', `merge: ${JSON.stringify(err)}`);
     }
   }
 
@@ -370,7 +393,6 @@ export class HttpDownloader extends BaseDownloader {
   }
 
   private async log(level: LogLevel, event: LogEvent, message: string): Promise<void> {
-    const { TaskLog } = await import('../model/TaskLog');
     this.task.logs.push(new TaskLog(level, event, FormatUtil.sanitize(message)));
     this.emit('log', `${level}:${event}:${message}`);
   }
@@ -381,7 +403,7 @@ export class HttpDownloader extends BaseDownloader {
     this.requesters.forEach((req: http.HttpRequest, idx: number) => {
       try {
         req.destroy();
-      } catch (e) {
+      } catch (err) {
         // 忽略
       }
     });
@@ -411,48 +433,10 @@ export class HttpDownloader extends BaseDownloader {
     this.requesters.forEach((req: http.HttpRequest) => {
       try {
         req.destroy();
-      } catch (e) {
+      } catch (err) {
         // 忽略
       }
     });
     this.requesters.clear();
-  }
-}
-
-export interface HttpProbeOutcome {
-  acceptRanges: boolean;
-  contentLength: number;
-  fileName: string;
-}
-
-function extractFileName(contentDisposition: string): string {
-  const starMatch = /filename\*\s*=\s*([^;]+)/i.exec(contentDisposition);
-  if (starMatch !== null) {
-    const v = starMatch[1].trim();
-    const quoteIdx = v.indexOf("''");
-    const encoded = quoteIdx >= 0 ? v.substring(quoteIdx + 2) : v;
-    try {
-      return decodeURIComponent(encoded.replace(/^"|"$/g, ''));
-    } catch (e) {
-      return encoded.replace(/^"|"$/g, '');
-    }
-  }
-  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(contentDisposition);
-  return plain !== null ? plain[1].trim() : '';
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise<void>((resolve: (v: void) => void) => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
-  });
-}
-
-function fsClose(fd: number): void {
-  try {
-    fs.closeSync(fd);
-  } catch (e) {
-    // 忽略
   }
 }
