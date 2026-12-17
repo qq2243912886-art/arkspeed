@@ -1,22 +1,36 @@
 // ArkSpeed 协议层 - DASH 分片下载器（设计文档 §5.5，FR-0801~0806）
 // MPD 解析 → 最高带宽表示选择（FR-0801）→ 分片 URL 展开 → 并发下载 → 按序合并
 // SegmentBase → E_UNSUPPORTED（FR-0802）；DRM → E_UNSUPPORTED（FR-0804）；dynamic → 不支持
-import { http } from '@ohos.net.http';
+import http from '@ohos.net.http';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { DownloadTask } from '../model/DownloadTask';
 import { ChunkInfo } from '../model/ChunkInfo';
 import { BaseDownloader } from './IDownloader';
-import { ChunkKind, ChunkStatus, TaskStatus, AppErrCode } from '../model/TaskEnums';
+import { ChunkKind, ChunkStatus, TaskStatus, AppErrCode, LogEvent, LogLevel } from '../model/TaskEnums';
 import { AppError } from '../model/AppError';
 import { FileUtil } from '../core/FileUtil';
 import { FormatUtil } from '../core/FormatUtil';
-import { LogEvent, LogLevel } from '../model/TaskEnums';
-import { makeDashExt } from '../model/ProtocolExt';
+import { makeDashExt, DashExt } from '../model/ProtocolExt';
 import { parseMpd, selectBestRepresentation, expandSegmentUrl, DashRepresentation } from '../parser/DashParser';
 import { TaskLog } from '../model/TaskLog';
 
 const SEGMENT_CONCURRENCY = 3;
 const DASH_TIMEOUT_MS = 15000;
+
+function toError(e: Object): Error {
+  if (e instanceof Error) {
+    return e;
+  }
+  return new Error(JSON.stringify(e));
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve: (v: void) => void) => {
+    setTimeout(() => {
+      resolve();
+    }, ms);
+  });
+}
 
 export class DashDownloader extends BaseDownloader {
   async start(): Promise<void> {
@@ -63,46 +77,57 @@ export class DashDownloader extends BaseDownloader {
     }
 
     this.task.totalBytes = -1;
-    this.task.protocolExt = { type: 'dash', mpdUrl: this.task.url,
-      representationId: best.id, bandwidth: best.bandwidth, doneSegments: 0,
-      totalSegments: urls.length, cursorIndex: -1, audioOnlyHint: best.mimeType.startsWith('audio') };
-    this.task.chunks = urls.map((u: string, i: number): ChunkInfo => {
-      return new ChunkInfo(i, ChunkKind.SEGMENT, -1, -1, u);
-    });
+    const ext: DashExt = {
+      type: 'dash',
+      mpdUrl: this.task.url,
+      representationId: best.id,
+      bandwidth: best.bandwidth,
+      doneSegments: 0,
+      totalSegments: urls.length,
+      cursorIndex: -1,
+      audioOnlyHint: best.mimeType.startsWith('audio'),
+      netFail: false,
+    };
+    this.task.protocolExt = ext;
+    this.task.chunks = [];
+    for (let i = 0; i < urls.length; i++) {
+      const chunk = new ChunkInfo(i, ChunkKind.SEGMENT, -1, -1, urls[i]);
+      this.task.chunks.push(chunk);
+    }
     this.emit('chunks');
 
     // 5. 并发下载（滑动窗口）
     let cursor = 0;
     const runNext = async (): Promise<void> => {
       while (cursor < this.task.chunks.length && !this.pauseRequested && !this.destroyed) {
-        const chunk = this.task.chunks[cursor++];
+        const chunk = this.task.chunks[cursor];
         chunk.status = ChunkStatus.RUNNING;
         try {
           await this.fetchSegment(chunk);
           chunk.status = ChunkStatus.DONE;
-          this.task.protocolExt = { type: 'dash', mpdUrl: this.task.url,
-            representationId: best.id, bandwidth: best.bandwidth,
-            doneSegments: chunk.index + 1, totalSegments: urls.length,
-            cursorIndex: chunk.index, audioOnlyHint: best.mimeType.startsWith('audio') };
+          if (this.task.protocolExt.type === 'dash') {
+            this.task.protocolExt.doneSegments = chunk.index + 1;
+            this.task.protocolExt.cursorIndex = chunk.index;
+          }
           this.task.receivedBytes = chunk.index + 1;
           this.emit('chunks');
           this.emit('progress');
-        } catch (e) {
+          cursor++;
+        } catch (err) {
           chunk.retryCount++;
           if (chunk.retryCount > 3) {
             chunk.status = ChunkStatus.FAILED;
-            throw e;
+            throw toError(err);
           }
           await sleep(1000 * chunk.retryCount);
-          cursor--;
         }
       }
     };
     const runners: Promise<void>[] = [];
     for (let i = 0; i < SEGMENT_CONCURRENCY; i++) {
-      runners.push(runNext().catch((e: Object) => {
+      runners.push(runNext().catch((err: Object) => {
         if (!this.pauseRequested && !this.destroyed) {
-          throw e;
+          throw toError(err);
         }
       }));
     }
@@ -127,16 +152,17 @@ export class DashDownloader extends BaseDownloader {
     return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
       const partPath = FileUtil.partPath(this.task.savePath, this.task.id, chunk.index);
       const req = http.createHttp();
-      req.request(chunk.segUrl, {
+      const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: DASH_TIMEOUT_MS,
         readTimeout: DASH_TIMEOUT_MS * 4,
         usingCache: false,
-      }).then((resp) => {
+      };
+      req.request(chunk.segUrl, options).then((resp: http.HttpResponse) => {
         try {
           req.destroy();
-        } catch (e) {
+        } catch (err) {
           // 忽略
         }
         if (resp.responseCode < 200 || resp.responseCode >= 300) {
@@ -145,21 +171,21 @@ export class DashDownloader extends BaseDownloader {
           return;
         }
         const data = resp.result as ArrayBuffer;
-        const fd = FileUtil.openWrite(partPath, true);
+        const file: fs.File = FileUtil.openWrite(partPath, true);
         try {
-          FileUtil.writeAt(fd, 0, data);
+          FileUtil.writeAt(file, 0, data);
         } finally {
-          fsClose(fd);
+          fs.closeSync(file);
         }
         resolve();
-      }).catch((e: Object) => {
+      }).catch((err: Object) => {
         try {
           req.destroy();
-        } catch (e2) {
+        } catch (err2) {
           // 忽略
         }
         reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试',
-          `segment#${chunk.index}: ${JSON.stringify(e)}`));
+          `segment#${chunk.index}: ${JSON.stringify(err)}`));
       });
     });
   }
@@ -167,16 +193,17 @@ export class DashDownloader extends BaseDownloader {
   private fetchText(url: string): Promise<string> {
     return new Promise<string>((resolve: (v: string) => void, reject: (e: Object) => void) => {
       const req = http.createHttp();
-      req.request(url, {
+      const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: DASH_TIMEOUT_MS,
         readTimeout: DASH_TIMEOUT_MS,
         usingCache: false,
-      }).then((resp) => {
+      };
+      req.request(url, options).then((resp: http.HttpResponse) => {
         try {
           req.destroy();
-        } catch (e) {
+        } catch (err) {
           // 忽略
         }
         if (resp.responseCode < 200 || resp.responseCode >= 300) {
@@ -185,13 +212,13 @@ export class DashDownloader extends BaseDownloader {
           return;
         }
         resolve(resp.result as string);
-      }).catch((e: Object) => {
+      }).catch((err: Object) => {
         try {
           req.destroy();
-        } catch (e2) {
+        } catch (err2) {
           // 忽略
         }
-        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `mpd: ${JSON.stringify(e)}`));
+        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `mpd: ${JSON.stringify(err)}`));
       });
     });
   }
@@ -225,20 +252,4 @@ export class DashDownloader extends BaseDownloader {
     this.task.logs.push(new TaskLog(level, event, FormatUtil.sanitize(message)));
     this.emit('log', `${level}:${event}:${message}`);
   }
-}
-
-function fsClose(fd: number): void {
-  try {
-    fs.closeSync(fd);
-  } catch (e) {
-    // 忽略
-  }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise<void>((resolve: (v: void) => void) => {
-    setTimeout(() => {
-      resolve();
-    }, ms);
-  });
 }
