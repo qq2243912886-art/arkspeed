@@ -2,23 +2,23 @@
   "float": [
     {
       "name": "card_radius",
-      "value": 12
+      "value": "12"
     },
     {
       "name": "page_padding",
-      "value": 16
+      "value": "16"
     },
     {
       "name": "title_size",
-      "value": 18
+      "value": "18"
     },
     {
       "name": "body_size",
-      "value": 14
+      "value": "14"
     },
     {
       "name": "caption_size",
-      "value": 12
+      "value": "12"
     }
   ]
 }
