@@ -1,0 +1,6 @@
+{
+  "name": "libarktspeed.so",
+  "types": "./Index.d.ts",
+  "version": "1.0.0",
+  "description": "ArkSpeed 原生内核 NAPI 类型声明"
+}
