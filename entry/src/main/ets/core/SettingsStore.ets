@@ -1,8 +1,8 @@
 // ArkSpeed 核心 - 设置读写与校验（设计文档 §8.5 / §7.1，FR-1201~1206）
 // OP-01 裁定：每任务并发连接数出厂默认 4（常量集中一处可改）
-import { preferences } from '@ohos.data.preferences';
-import { context } from '@kit.AbilityKit';
-import { TaskEvent, EventBus } from './EventBus';
+import preferences from '@ohos.data.preferences';
+import { common } from '@kit.AbilityKit';
+
 
 export interface SpeedSettings {
   perTaskConcurrency: number;   // 1–16，默认 4
@@ -26,16 +26,16 @@ export class SettingsStore {
     speedLimitKb: 0,
   };
 
-  async init(appContext: context.Context): Promise<void> {
+  async init(appContext: common.Context): Promise<void> {
     this.prefs = await preferences.getPreferences(appContext, STORE_NAME);
-    const raw = await this.prefs.get(SETTINGS_KEY, '');
+    const raw: preferences.ValueType = await this.prefs.get(SETTINGS_KEY, '');
     if (typeof raw === 'string' && raw.length > 0) {
       try {
         const parsed = JSON.parse(raw) as SpeedSettings;
         if (parsed !== null && parsed !== undefined) {
           this.settings = parsed;
         }
-      } catch (e) {
+      } catch (err) {
         // 损坏设置回默认
       }
     }
