@@ -2,7 +2,7 @@
 // 每任务并发（1-16）/ 任务上限（1-10）/ 保存路径 / 全局限速（留桩标注）
 import { AppContext } from '../core/AppContext';
 import { SpeedSettings } from '../core/SettingsStore';
-import { TaskEvent } from '../core/EventBus';
+import { TaskEvent, TaskEventPayload } from '../core/EventBus';
 
 @Component
 export struct SettingsPage {
@@ -30,7 +30,8 @@ export struct SettingsPage {
     };
     const ok = await this.appCtx.settings.update(next);
     if (ok) {
-      this.appCtx.bus.emit(TaskEvent.SETTINGS_CHANGED, { taskId: '' });
+      const payload: TaskEventPayload = { taskId: '' };
+      this.appCtx.bus.emit(TaskEvent.SETTINGS_CHANGED, payload);
       this.appCtx.engine.applyConcurrencyChange(); // FR-1203 上限收缩
       this.savedHint = '已保存';
     } else {
