@@ -1,0 +1,256 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "ArkSpeed 多协议高速下载管理器主模块"
+    },
+    {
+      "name": "ability_desc",
+      "value": "ArkSpeed 入口 Ability"
+    },
+    {
+      "name": "app_name",
+      "value": "ArkSpeed"
+    },
+    {
+      "name": "tab_tasks",
+      "value": "任务"
+    },
+    {
+      "name": "tab_settings",
+      "value": "设置"
+    },
+    {
+      "name": "new_task",
+      "value": "新建任务"
+    },
+    {
+      "name": "btn_start_download",
+      "value": "开始下载"
+    },
+    {
+      "name": "btn_parse",
+      "value": "解析"
+    },
+    {
+      "name": "btn_paste",
+      "value": "粘贴"
+    },
+    {
+      "name": "status_pending",
+      "value": "等待中"
+    },
+    {
+      "name": "status_running",
+      "value": "下载中"
+    },
+    {
+      "name": "status_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "status_completed",
+      "value": "已完成"
+    },
+    {
+      "name": "status_failed",
+      "value": "失败"
+    },
+    {
+      "name": "status_verifying",
+      "value": "校验中"
+    },
+    {
+      "name": "err_bad_link",
+      "value": "无法识别的链接，请检查格式"
+    },
+    {
+      "name": "err_bad_ed2k",
+      "value": "ed2k 链接格式错误"
+    },
+    {
+      "name": "err_bad_torrent",
+      "value": "种子文件无效"
+    },
+    {
+      "name": "err_no_tracker",
+      "value": "磁力链接缺少可用 tracker（本版本不支持 DHT）"
+    },
+    {
+      "name": "err_btmh",
+      "value": "暂不支持 BitTorrent v2 磁力链接"
+    },
+    {
+      "name": "err_parse_timeout",
+      "value": "解析超时"
+    },
+    {
+      "name": "err_ssl",
+      "value": "HTTPS 证书校验失败"
+    },
+    {
+      "name": "err_redirect_limit",
+      "value": "重定向次数超限"
+    },
+    {
+      "name": "err_http_status",
+      "value": "服务器错误（HTTP %1$d）"
+    },
+    {
+      "name": "err_size_check",
+      "value": "文件大小校验失败"
+    },
+    {
+      "name": "err_ftp_login",
+      "value": "FTP 登录失败，请检查用户名/密码"
+    },
+    {
+      "name": "err_ftp_notfound",
+      "value": "文件不存在或无权限"
+    },
+    {
+      "name": "err_ftp_data",
+      "value": "无法建立数据连接"
+    },
+    {
+      "name": "err_ftps_tls",
+      "value": "FTPS 安全连接建立失败"
+    },
+    {
+      "name": "err_hls_encrypted",
+      "value": "HLS 加密流暂不支持"
+    },
+    {
+      "name": "err_hls_live",
+      "value": "暂不支持直播流"
+    },
+    {
+      "name": "err_dash_drm",
+      "value": "DASH 加密内容暂不支持"
+    },
+    {
+      "name": "err_dash_addressing",
+      "value": "该 DASH 寻址方式暂不支持"
+    },
+    {
+      "name": "err_bt_meta_timeout",
+      "value": "无法获取种子元数据"
+    },
+    {
+      "name": "err_ed2k_server",
+      "value": "eD2k 服务器连接失败（实验性功能）"
+    },
+    {
+      "name": "err_ed2k_skeleton",
+      "value": "完整 ed2k 文件传输将在后续版本提供（当前为实验性骨架）"
+    },
+    {
+      "name": "err_net_unavailable",
+      "value": "网络不可用"
+    },
+    {
+      "name": "err_bad_filename",
+      "value": "文件名包含非法字符"
+    },
+    {
+      "name": "err_need_parse_first",
+      "value": "请先解析有效链接"
+    },
+    {
+      "name": "msg_experimental",
+      "value": "实验性"
+    },
+    {
+      "name": "msg_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "msg_resume",
+      "value": "继续"
+    },
+    {
+      "name": "msg_retry",
+      "value": "重试"
+    },
+    {
+      "name": "msg_delete",
+      "value": "删除"
+    },
+    {
+      "name": "msg_batch_delete",
+      "value": "批量删除"
+    },
+    {
+      "name": "msg_batch_pause",
+      "value": "批量暂停"
+    },
+    {
+      "name": "msg_batch_resume",
+      "value": "批量继续"
+    },
+    {
+      "name": "msg_delete_task_only",
+      "value": "仅删除任务"
+    },
+    {
+      "name": "msg_delete_with_file",
+      "value": "删除任务并删除文件"
+    },
+    {
+      "name": "msg_unknown_size",
+      "value": "未知大小"
+    },
+    {
+      "name": "msg_no_active_conn",
+      "value": "暂无活跃连接"
+    },
+    {
+      "name": "msg_copy_logs",
+      "value": "复制全部日志"
+    },
+    {
+      "name": "msg_share_file",
+      "value": "分享文件"
+    },
+    {
+      "name": "msg_calc_hash",
+      "value": "计算文件哈希"
+    },
+    {
+      "name": "msg_reverify",
+      "value": "重新校验"
+    },
+    {
+      "name": "msg_save_dir",
+      "value": "保存目录"
+    },
+    {
+      "name": "msg_file_name",
+      "value": "文件名"
+    },
+    {
+      "name": "msg_parse_input_hint",
+      "value": "输入 URL / 磁力 / ed2k 链接"
+    },
+    {
+      "name": "settings_concurrency_per_task",
+      "value": "每任务并发连接数"
+    },
+    {
+      "name": "settings_max_tasks",
+      "value": "同时进行任务数上限"
+    },
+    {
+      "name": "settings_save_path",
+      "value": "默认保存路径"
+    },
+    {
+      "name": "settings_speed_limit",
+      "value": "全局限速（KB/s）"
+    },
+    {
+      "name": "settings_speed_limit_stub",
+      "value": "（该设置暂未生效）"
+    }
+  ]
+}
