@@ -5,6 +5,7 @@ import { TaskLog } from './TaskLog';
 import { ProtocolExt } from './ProtocolExt';
 import { TaskStatus, TaskType } from './TaskEnums';
 import { RingBuffer } from '../core/RingBuffer';
+import { makeHttpExt } from './ProtocolExt';
 
 export const LOG_BUFFER_CAPACITY = 500; // TaskLog 环形缓冲上限（§9.3）
 
@@ -47,7 +48,7 @@ export class DownloadTask {
     this.logs = new RingBuffer<TaskLog>(LOG_BUFFER_CAPACITY);
     this.createdAt = Date.now();
     this.completedAt = 0;
-    this.protocolExt = { type: 'http', acceptRanges: false, contentLength: -1, redirects: 0 };
+    this.protocolExt = makeHttpExt(-1, false);
     this.netFail = false;
   }
 
