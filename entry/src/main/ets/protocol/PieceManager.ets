@@ -8,13 +8,35 @@ import { NativeBridge } from '../native/NativeBridge';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
 const BLOCK_SIZE = 16384; // 16 KiB 标准块
-const MAX_INFLIGHT_BLOCKS = 16; // 单 peer 在途块上限（与全局在途 ≤16MiB 约束联动）
+
+// 块请求描述（peer 会话经此向 PieceManager 申请块）
+export interface BlockRequest {
+  pieceIndex: number;
+  begin: number;
+  length: number;
+}
 
 interface PieceState {
   index: number;
   expectedLength: number;
   received: number;
   blocks: Map<number, Uint8Array>; // begin → block
+}
+
+function hasBit(bits: Uint8Array, index: number): boolean {
+  return (bits[index >> 3] & (0x80 >> (index & 7))) !== 0;
+}
+
+function setBit(bits: Uint8Array, index: number): void {
+  bits[index >> 3] = bits[index >> 3] | (0x80 >> (index & 7));
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
 }
 
 export class PieceManager {
@@ -25,9 +47,9 @@ export class PieceManager {
   private doneCount: number = 0;
   private current: PieceState | null = null;
   private task: DownloadTask;
-  private fd: number = 0;
+  private file: fs.File | null = null;
 
-  constructor(task: DownloadTaskAlias, pieceCount: number, pieceLength: number, totalSize: number) {
+  constructor(task: DownloadTask, pieceCount: number, pieceLength: number, totalSize: number) {
     this.task = task;
     this.pieceCount = pieceCount;
     this.pieceLength = pieceLength;
@@ -35,7 +57,10 @@ export class PieceManager {
     const byteLen = Math.ceil(pieceCount / 8);
     this.bitfield = new Uint8Array(byteLen);
     // 从任务位图 hex 恢复（FR-0913 断点恢复）
-    const saved = task.protocolExt.type === 'bt' ? task.protocolExt.bitfieldHex : '';
+    let saved = '';
+    if (task.protocolExt.type === 'bt') {
+      saved = task.protocolExt.bitfieldHex;
+    }
     if (saved.length > 0) {
       for (let i = 0; i < byteLen && i < saved.length / 2; i++) {
         this.bitfield[i] = parseInt(saved.substring(i * 2, i * 2 + 2), 16);
@@ -50,16 +75,14 @@ export class PieceManager {
 
   openFile(): void {
     const partPath = FileUtil.partPath(this.task.savePath, this.task.id, 0);
-    this.fd = FileUtil.openWrite(partPath, this.doneCount === 0);
+    this.file = FileUtil.openWrite(partPath, this.doneCount === 0);
   }
 
   closeFile(): void {
-    try {
-      fsClose(this.fd);
-    } catch (e) {
-      // 忽略
+    if (this.file !== null) {
+      FileUtil.close(this.file);
+      this.file = null;
     }
-    this.fd = 0;
   }
 
   hasAll(): boolean {
@@ -100,21 +123,30 @@ export class PieceManager {
   }
 
   // 生成对当前 piece 的下一个块请求（返回 null 表示该 piece 已收满待校验）
-  nextBlockRequest(): { pieceIndex: number; begin: number; length: number } | null {
+  nextBlockRequest(): BlockRequest | null {
     if (this.current === null) {
       const idx = this.nextNeededPiece();
       if (idx < 0) {
         return null;
       }
-      this.current = { index: idx, expectedLength: this.pieceLengthOf(idx),
-        received: 0, blocks: new Map<number, Uint8Array>() };
+      const st: PieceState = {
+        index: idx,
+        expectedLength: this.pieceLengthOf(idx),
+        received: 0,
+        blocks: new Map<number, Uint8Array>(),
+      };
+      this.current = st;
     }
     const c = this.current;
     let begin = 0;
-    while (begin < c.expectedLength) {
+    while (c !== null && begin < c.expectedLength) {
       if (!c.blocks.has(begin)) {
-        const len = Math.min(BLOCK_SIZE, c.expectedLength - begin);
-        return { pieceIndex: c.index, begin: begin, length: len };
+        const req: BlockRequest = {
+          pieceIndex: c.index,
+          begin: begin,
+          length: Math.min(BLOCK_SIZE, c.expectedLength - begin),
+        };
+        return req;
       }
       begin += BLOCK_SIZE;
     }
@@ -122,7 +154,7 @@ export class PieceManager {
   }
 
   // 收到块：暂存；收满返回 'verify'，否则 'collecting'
-  addBlock(pieceIndex: number, begin: number, block: Uint8Array): 'collecting' | 'verify' | 'ignore' {
+  addBlock(pieceIndex: number, begin: number, block: Uint8Array): string {
     if (this.current === null || this.current.index !== pieceIndex) {
       return 'ignore';
     }
@@ -138,7 +170,7 @@ export class PieceManager {
   // 校验当前 piece：SHA-1(拼接块) == pieces[20*index..20*index+20]
   // 通过 → 写 part 文件 + 置位图 + 返回 true；失败 → 丢弃重收（FR-0909）
   verifyAndStore(piecesRaw: Uint8Array): boolean {
-    if (this.current === null) {
+    if (this.current === null || this.file === null) {
       return false;
     }
     const c = this.current;
@@ -163,7 +195,7 @@ export class PieceManager {
       return false;
     }
     // 写盘（part 文件偏移 = pieceIndex * pieceLength）
-    FileUtil.writeAt(this.fd, c.index * this.pieceLength, data.buffer as ArrayBuffer);
+    FileUtil.writeAt(this.file, c.index * this.pieceLength, data.buffer as ArrayBuffer);
     setBit(this.bitfield, c.index);
     this.doneCount++;
     // 更新任务位图（持久化字段 FR-0913）
@@ -200,29 +232,5 @@ export class PieceManager {
         this.task.chunks.push(c);
       }
     }
-  }
-}
-
-function hasBit(bits: Uint8Array, index: number): boolean {
-  return (bits[index >> 3] & (0x80 >> (index & 7))) !== 0;
-}
-
-function setBit(bits: Uint8Array, index: number): void {
-  bits[index >> 3] = bits[index >> 3] | (0x80 >> (index & 7));
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-function fsClose(fd: number): void {
-  try {
-    fs.closeSync(fd);
-  } catch (e) {
-    // 忽略
   }
 }
