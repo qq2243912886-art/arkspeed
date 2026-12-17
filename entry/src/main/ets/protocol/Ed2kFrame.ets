@@ -14,12 +14,17 @@ export interface Ed2kFrame {
   payload: Uint8Array;
 }
 
+export interface FrameParseResult {
+  frames: Ed2kFrame[];
+  consumed: number;
+  needMore: boolean;
+}
+
 // 构造登录帧（OP_LOGINREQUEST）
 // payload：userHash(16B) + clientId(4B LE) + clientPort(2B LE) + tagCount(1B=0)
 export function buildLoginFrame(userHashHex: string, clientId: number, clientPort: number): Uint8Array {
   const payload = new Uint8Array(16 + 4 + 2 + 1);
-  const hash = hexToBytes(userHashHex);
-  payload.set(hash.subarray(0, 16), 0);
+  payload.set(hexToBytes(userHashHex).subarray(0, 16), 0);
   writeU32Le(payload, 16, clientId);
   writeU16Le(payload, 20, clientPort);
   payload[22] = 0; // tagCount
@@ -46,26 +51,31 @@ export function wrapFrame(opcode: number, payload: Uint8Array): Uint8Array {
 }
 
 // 解析缓冲中的帧序列；返回帧列表与消费字节数；数据不足返回 needMore
-export function parseFrames(buf: Uint8Array): { frames: Ed2kFrame[]; consumed: number; needMore: boolean } {
+export function parseFrames(buf: Uint8Array): FrameParseResult {
   const frames: Ed2kFrame[] = [];
   let pos = 0;
   while (true) {
     if (buf.length - pos < 6) {
-      return { frames: frames, consumed: pos, needMore: pos < buf.length };
+      const partial: FrameParseResult = { frames: frames, consumed: pos, needMore: pos < buf.length };
+      return partial;
     }
     if (buf[pos] !== ED2K_MAGIC) {
-      return { frames: frames, consumed: pos, needMore: false }; // 流失步
+      const desync: FrameParseResult = { frames: frames, consumed: pos, needMore: false };
+      return desync; // 流失步
     }
     const len = readU32Le(buf, pos + 1);
     if (len < 1 || len > 512 * 1024) {
-      return { frames: frames, consumed: pos, needMore: false }; // 非法长度
+      const bad: FrameParseResult = { frames: frames, consumed: pos, needMore: false };
+      return bad; // 非法长度
     }
     if (buf.length - pos - 5 < len) {
-      return { frames: frames, consumed: pos, needMore: true };
+      const incomplete: FrameParseResult = { frames: frames, consumed: pos, needMore: true };
+      return incomplete;
     }
     const opcode = buf[pos + 5];
     const payload = buf.slice(pos + 6, pos + 5 + len);
-    frames.push({ opcode: opcode, payload: payload });
+    const frame: Ed2kFrame = { opcode: opcode, payload: payload };
+    frames.push(frame);
     pos += 5 + len;
   }
 }
