@@ -4,8 +4,10 @@ export class RingBuffer<T> {
   private buf: (T | undefined)[];
   private head: number = 0;   // 最旧元素下标
   private size: number = 0;
+  private capacity: number;
 
-  constructor(private capacity: number) {
+  constructor(capacity: number) {
+    this.capacity = capacity;
     this.buf = new Array<T>(capacity);
   }
 
