@@ -1,0 +1,31 @@
+# 本地工具缓存
+.codeartsdoer/
+
+# 构建产物
+build/
+entry/build/
+**/oh_modules/
+**/.hvigor/
+**/.cxx/
+**/.clangd/
+**/.clang-format/
+**/.clang-tidy/
+**/.clangd/
+
+# IDE 与系统文件
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 本地签名材料（严禁入库）
+**/*.p12
+**/*.cer
+**/*.p7b
+**/local.properties
+
+# 临时与日志
+*.log
+*.tmp
+arkspeed-project.zip
