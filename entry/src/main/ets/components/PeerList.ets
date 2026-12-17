@@ -31,6 +31,11 @@ export struct PeerList {
     }
   }
 
+  private activeCount(): number {
+    return this.peers.filter((p: PeerInfo): boolean => p.state === PeerState.DOWNLOADING ||
+      p.state === PeerState.UNCHOKED).length;
+  }
+
   build() {
     Column() {
       Row() {
@@ -45,45 +50,47 @@ export struct PeerList {
       .width('100%')
 
       List() {
-        ForEach(this.peers, (p: PeerInfo) => {
-          Row() {
-            Column() {
-              Text(`${p.ip}:${p.port}`)
-                .fontSize(12)
-                .fontColor('#B8C0D0')
-              if (p.peerId.length > 0) {
-                Text(p.peerId)
-                  .fontSize(10)
-                  .fontColor('#5A6478')
-                  .margin({ top: 2 })
+        ListItem() {
+          ForEach(this.peers, (p: PeerInfo) => {
+            Row() {
+              Column() {
+                Text(`${p.ip}:${p.port}`)
+                  .fontSize(12)
+                  .fontColor('#B8C0D0')
+                if (p.peerId.length > 0) {
+                  Text(p.peerId)
+                    .fontSize(10)
+                    .fontColor('#5A6478')
+                    .margin({ top: 2 })
+                }
               }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
 
-            if (p.isSeeder) {
-              Text('种子')
-                .fontSize(10)
-                .fontColor('#37C978')
-                .border({ width: 1, color: '#37C978', radius: 4 })
-                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+              if (p.isSeeder) {
+                Text('种子')
+                  .fontSize(10)
+                  .fontColor('#37C978')
+                  .border({ width: 1, color: '#37C978', radius: 4 })
+                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                  .margin({ right: 6 })
+              }
+              Text(`进度 ${p.peerProgress}%`)
+                .fontSize(11)
+                .fontColor('#8A94A6')
                 .margin({ right: 6 })
+              Text(`${FormatUtil.formatSpeed(p.downloadSpeed)}`)
+                .fontSize(11)
+                .fontColor('#0D9FFB')
+                .margin({ right: 6 })
+              Text(this.stateText(p))
+                .fontSize(11)
+                .fontColor(this.stateColor(p))
             }
-            Text(`进度 ${p.peerProgress}%`)
-              .fontSize(11)
-              .fontColor('#8A94A6')
-              .margin({ right: 6 })
-            Text(`${FormatUtil.formatSpeed(p.downloadSpeed)}`)
-              .fontSize(11)
-              .fontColor('#0D9FFB')
-              .margin({ right: 6 })
-            Text(this.stateText(p))
-              .fontSize(11)
-              .fontColor(this.stateColor(p))
-          }
-          .width('100%')
-          .padding({ top: 5, bottom: 5 })
-        }, (p: PeerInfo) => `${p.ip}:${p.port}_${p.state}_${p.peerProgress}`)
+            .width('100%')
+            .padding({ top: 5, bottom: 5 })
+          }, (p: PeerInfo) => `${p.ip}:${p.port}_${p.state}_${p.peerProgress}`)
+        }
       }
       .width('100%')
       .height(200)
@@ -94,10 +101,5 @@ export struct PeerList {
       .margin({ top: 6 })
     }
     .width('100%')
-  }
-
-  private activeCount(): number {
-    return this.peers.filter((p: PeerInfo) => p.state === PeerState.DOWNLOADING ||
-      p.state === PeerState.UNCHOKED).length;
   }
 }
