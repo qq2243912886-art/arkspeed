@@ -21,6 +21,10 @@ export interface HttpProbeOutcome {
   fileName: string;
 }
 
+interface AbortFlag {
+  value: boolean;
+}
+
 // arkts-limited-throw：仅允许抛 Error 系类型
 function toError(e: Object): Error {
   if (e instanceof Error) {
@@ -35,6 +39,15 @@ function sleep(ms: number): Promise<void> {
       resolve();
     }, ms);
   });
+}
+
+function headerField(header: Object, key: string): string {
+  const map = header as Record<string, Object>;
+  const value = map[key];
+  if (value === undefined || value === null) {
+    return '';
+  }
+  return String(value);
 }
 
 function extractFileName(contentDisposition: string): string {
@@ -78,15 +91,15 @@ export class HttpDownloader extends BaseDownloader {
       try {
         const resp: http.HttpResponse = await req.request(this.task.url, headOptions);
         if (resp.responseCode >= 200 && resp.responseCode < 300) {
-          outcome.acceptRanges = String(resp.header['Accept-Ranges'] ?? '') === 'bytes';
-          const cl = resp.header['Content-Length'];
-          if (cl !== undefined && cl !== null) {
-            const n = parseInt(String(cl), 10);
+          outcome.acceptRanges = headerField(resp.header, 'Accept-Ranges') === 'bytes';
+          const cl = headerField(resp.header, 'Content-Length');
+          if (cl.length > 0) {
+            const n = parseInt(cl, 10);
             if (!isNaN(n) && n > 0) {
               outcome.contentLength = n;
             }
           }
-          const cd = String(resp.header['Content-Disposition'] ?? '');
+          const cd = headerField(resp.header, 'Content-Disposition');
           outcome.fileName = cd.length > 0 ? extractFileName(cd) : this.task.name;
           return outcome;
         }
@@ -112,15 +125,15 @@ export class HttpDownloader extends BaseDownloader {
         const resp: http.HttpResponse = await req.request(this.task.url, rangeOptions);
         if (resp.responseCode === 206) {
           outcome.acceptRanges = true;
-          const cr = String(resp.header['Content-Range'] ?? '');
+          const cr = headerField(resp.header, 'Content-Range');
           const m = /bytes\s+\d+-\d+\/(\d+)/.exec(cr);
           if (m !== null) {
             outcome.contentLength = parseInt(m[1], 10);
           }
         } else if (resp.responseCode >= 200 && resp.responseCode < 300) {
-          const cl = resp.header['Content-Length'];
-          if (cl !== undefined && cl !== null) {
-            const n = parseInt(String(cl), 10);
+          const cl = headerField(resp.header, 'Content-Length');
+          if (cl.length > 0) {
+            const n = parseInt(cl, 10);
             if (!isNaN(n) && n > 0) {
               outcome.contentLength = n;
             }
@@ -187,7 +200,7 @@ export class HttpDownloader extends BaseDownloader {
           await this.runChunk(chunk);
         } catch (err) {
           if (!this.pauseRequested && !this.destroyed) {
-            throw err;
+            throw toError(err);
           }
         }
       }
@@ -267,7 +280,7 @@ export class HttpDownloader extends BaseDownloader {
       const req = http.createHttp();
       this.requesters.set(chunk.index, req);
       const rangeStart = chunk.startByte + chunk.downloaded;
-      const aborted = { value: false };
+      const aborted: AbortFlag = { value: false };
 
       req.on('dataReceive', (data: ArrayBuffer) => {
         if (aborted.value || data.byteLength === 0) {

@@ -30,21 +30,23 @@ add_library(arktspeed SHARED
 target_include_directories(arktspeed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(arktspeed PUBLIC libace_napi.z.so)
 
-# —— host 纯函数单测（无 OH 依赖；DevEco 之外环境用 g++ 直接编译亦可）——
-add_executable(arktspeed_test
-  test/test_main.cpp
-  test/test_sha1_md4.cpp
-  test/test_bencode.cpp
-  test/test_url.cpp
-  test/test_peer_wire.cpp
-  core/url_parse.cpp
-  core/sha1.cpp
-  core/md4.cpp
-  core/ed2k_hash.cpp
-  core/bencode.cpp
-  core/torrent_meta.cpp
-  core/tracker_resp.cpp
-  core/peer_wire.cpp
-)
+# —— host 纯函数单测（无 OH 依赖；仅 host 构建，避免被 HAP/NAPI 交叉编译带上）——
+if(NOT OHOS)
+  add_executable(arktspeed_test
+    test/test_main.cpp
+    test/test_sha1_md4.cpp
+    test/test_bencode.cpp
+    test/test_url.cpp
+    test/test_peer_wire.cpp
+    core/url_parse.cpp
+    core/sha1.cpp
+    core/md4.cpp
+    core/ed2k_hash.cpp
+    core/bencode.cpp
+    core/torrent_meta.cpp
+    core/tracker_resp.cpp
+    core/peer_wire.cpp
+  )
 
-target_include_directories(arktspeed_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(arktspeed_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()

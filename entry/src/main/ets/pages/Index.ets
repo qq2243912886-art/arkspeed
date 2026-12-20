@@ -217,8 +217,8 @@ struct Index {
               }
             })
             List() {
-              ListItem() {
-                ForEach(this.filtered(), (t: DownloadTask) => {
+              ForEach(this.filtered(), (t: DownloadTask) => {
+                ListItem() {
                   Column() {
                     Row() {
                       if (this.selectMode) {
@@ -263,8 +263,8 @@ struct Index {
                       this.toggleSelect(t.id);
                     }))
                     .margin({ bottom: 10 })
-                }, (t: DownloadTask) => `${t.id}_${t.status}_${t.progress}_${t.speedBps}`)
-              }
+                }
+              }, (t: DownloadTask) => `${t.id}_${t.status}_${t.progress}_${t.speedBps}`)
             }
             .layoutWeight(1)
             .width('100%')

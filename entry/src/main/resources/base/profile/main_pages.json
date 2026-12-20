@@ -2,7 +2,6 @@
   "src": [
     "pages/Index",
     "pages/NewTaskPage",
-    "pages/TaskDetailPage",
-    "pages/SettingsPage"
+    "pages/TaskDetailPage"
   ]
 }

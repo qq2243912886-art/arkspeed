@@ -15,6 +15,7 @@ constexpr int TM_OK = 0;
 constexpr int TM_ERR_FORMAT = 2001;    // bencode 非法
 constexpr int TM_ERR_TRUNCATED = 2002; // bencode 截断
 constexpr int TM_ERR_NOT_FOUND = 2005; // 缺 info 字典 / pieces 字段
+constexpr int TM_ERR_INTERNAL = 9001;  // info 原始字节区间非法等内部错误
 
 struct TorrentFileEntry {
     std::vector<std::string> path; // info.files[].path 逐级目录

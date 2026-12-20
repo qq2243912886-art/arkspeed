@@ -58,8 +58,8 @@ export struct LogPanel {
       .width('100%')
 
       List() {
-        ListItem() {
-          ForEach(this.logs, (l: TaskLog) => {
+        ForEach(this.logs, (l: TaskLog) => {
+          ListItem() {
             Row() {
               Text(this.timeText(l.timestamp))
                 .fontSize(11)
@@ -77,8 +77,8 @@ export struct LogPanel {
             }
             .width('100%')
             .padding({ top: 3, bottom: 3 })
-          }, (l: TaskLog) => `${l.timestamp}_${l.message}`)
-        }
+          }
+        }, (l: TaskLog) => `${l.timestamp}_${l.message}`)
       }
       .width('100%')
       .height(180)

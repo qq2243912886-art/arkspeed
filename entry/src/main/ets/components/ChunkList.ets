@@ -51,8 +51,8 @@ export struct ChunkList {
           .padding(10)
       }
       List() {
-        ListItem() {
-          ForEach(this.chunks, (c: ChunkInfo) => {
+        ForEach(this.chunks, (c: ChunkInfo) => {
+          ListItem() {
             Row() {
               Text(`#${c.index}`)
                 .fontSize(12)
@@ -85,8 +85,8 @@ export struct ChunkList {
             }
             .width('100%')
             .padding({ top: 4, bottom: 4 })
-          }, (c: ChunkInfo) => `${c.index}_${c.status}_${c.downloaded}`)
-        }
+          }
+        }, (c: ChunkInfo) => `${c.index}_${c.status}_${c.downloaded}`)
       }
       .width('100%')
       .height(200)

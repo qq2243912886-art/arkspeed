@@ -61,7 +61,7 @@ export interface PeerParseResult {
 }
 
 // bencode 值（ArkTS 侧：string | number | 数组 | 字典）
-export type BencodeValue = string | number | BencodeValue[] | { [key: string]: BencodeValue };
+export type BencodeValue = string | number | BencodeValue[] | Record<string, Object>;
 
 // NativeErrCode → AppErrCode 映射（设计 §3.6）
 function mapNativeError(code: number, message: string): AppError {

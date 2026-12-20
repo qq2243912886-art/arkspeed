@@ -50,8 +50,8 @@ export struct PeerList {
       .width('100%')
 
       List() {
-        ListItem() {
-          ForEach(this.peers, (p: PeerInfo) => {
+        ForEach(this.peers, (p: PeerInfo) => {
+          ListItem() {
             Row() {
               Column() {
                 Text(`${p.ip}:${p.port}`)
@@ -89,8 +89,8 @@ export struct PeerList {
             }
             .width('100%')
             .padding({ top: 5, bottom: 5 })
-          }, (p: PeerInfo) => `${p.ip}:${p.port}_${p.state}_${p.peerProgress}`)
-        }
+          }
+        }, (p: PeerInfo) => `${p.ip}:${p.port}_${p.state}_${p.peerProgress}`)
       }
       .width('100%')
       .height(200)

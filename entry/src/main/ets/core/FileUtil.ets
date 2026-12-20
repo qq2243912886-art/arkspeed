@@ -2,7 +2,7 @@
 // 临时分块文件：.arkspeed_part-{taskId}-{index}；完成后按序合并改名
 // fs API 语义：openSync 返回 File 对象；writeSync/readSync/truncateSync 收 number fd；
 // closeSync 收 File（官方 @ohos.file.fs 签名，经云端编译错误反查确认）
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { fileIo as fs, WriteOptions } from '@kit.CoreFileKit';
 
 export class FileUtil {
   // 临时 part 文件路径
@@ -45,7 +45,7 @@ export class FileUtil {
 
   // 在指定偏移写入（pwrite 语义）
   static writeAt(file: fs.File, offset: number, data: ArrayBuffer): void {
-    const options: fs.WriteOptions = { offset: offset, length: data.byteLength };
+    const options: WriteOptions = { offset: offset, length: data.byteLength };
     fs.writeSync(file.fd, data, options);
   }
 
@@ -90,7 +90,7 @@ export class FileUtil {
             if (readLen <= 0) {
               break;
             }
-            const opts: fs.WriteOptions = { length: readLen };
+            const opts: WriteOptions = { length: readLen };
             fs.writeSync(outFile.fd, buf, opts);
             total += readLen;
           }

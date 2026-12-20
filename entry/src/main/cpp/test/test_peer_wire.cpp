@@ -159,7 +159,8 @@ void testPeerWire() {
 
     // 补充：完整 tracker 响应（bencode 根）解析
     {
-        std::string resp = "d8:intervali1800e5:peers6:\x7F\x00\x00\x01\x1F\x90e";
+        std::string resp = std::string("d8:intervali1800e5:peers6:") +
+            std::string("\x7F\x00\x00\x01\x1F\x90", 6) + "e";
         ark::TrackerParsed parsed = ark::ark_parse_tracker_response(
             (const uint8_t*)resp.data(), resp.size());
         CHECK_EQ(parsed.errorCode, ark::TR_OK, "tracker bencode resp rc");
