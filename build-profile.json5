@@ -1,45 +1,46 @@
 {
-  "app": {
-    "signingConfigs": [],
-    "products": [
+  app: {
+    products: [
       {
-        "name": "default",
-        "compatibleSdkVersion": "5.0.0(12)",
-        "runtimeOS": "HarmonyOS",
-        "buildOption": {
-          "externalNativeOptions": {
-            "path": "./entry/src/main/cpp/CMakeLists.txt",
-            "arguments": "",
-            "cppFlags": "",
-            "abiFilters": [
-              "arm64-v8a",
-              "x86_64"
-            ]
-          }
-        }
-      }
+        name: 'default',
+        compileSdkVersion: '26.0.1',
+        compatibleSdkVersion: '26.0.1',
+        targetSdkVersion: '26.0.1',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          externalNativeOptions: {
+            path: './entry/src/main/cpp/CMakeLists.txt',
+            arguments: '',
+            cppFlags: '',
+            abiFilters: [
+              'arm64-v8a',
+              'x86_64',
+            ],
+          },
+        },
+      },
     ],
-    "buildModeSet": [
+    buildModeSet: [
       {
-        "name": "debug"
+        name: 'debug',
       },
       {
-        "name": "release"
-      }
-    ]
+        name: 'release',
+      },
+    ],
   },
-  "modules": [
+  modules: [
     {
-      "name": "entry",
-      "srcPath": "./entry",
-      "targets": [
+      name: 'entry',
+      srcPath: './entry',
+      targets: [
         {
-          "name": "default",
-          "applyToProducts": [
-            "default"
-          ]
-        }
-      ]
-    }
-  ]
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+  ],
 }

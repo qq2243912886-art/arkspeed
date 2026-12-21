@@ -50,7 +50,8 @@ std::string pw_build_handshake(const std::string& infoHashHex, const std::string
     out.push_back(static_cast<char>(0x13));
     out += "BitTorrent protocol"; // 19 字节
     for (int i = 0; i < 8; ++i) {
-        out.push_back(static_cast<char>(0)); // 保留字段
+        // 保留字段第 5 字节 bit 0x10 表示支持 BEP-10 扩展协议
+        out.push_back(static_cast<char>(i == 5 ? 0x10 : 0));
     }
     out.append(reinterpret_cast<const char*>(ih), 20);
     std::string pid = peerId;

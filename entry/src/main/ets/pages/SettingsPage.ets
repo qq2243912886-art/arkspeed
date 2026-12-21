@@ -162,6 +162,11 @@ export struct SettingsPage {
           TextInput({ text: this.defaultSavePath, placeholder: '（留空使用应用沙箱 Download 目录）' })
             .height(40)
             .fontSize(12)
+            .fontColor('#E6EAF2')
+            .placeholderColor('#5A6478')
+            .caretColor('#0D9FFB')
+            .backgroundColor('#1C2536')
+            .borderRadius(8)
             .margin({ top: 8 })
             .onChange((v: string) => {
               this.defaultSavePath = v;
@@ -192,6 +197,11 @@ export struct SettingsPage {
               .width(120)
               .height(36)
               .type(InputType.NUMBER_DECIMAL)
+              .fontColor('#E6EAF2')
+              .placeholderColor('#5A6478')
+              .caretColor('#0D9FFB')
+              .backgroundColor('#1C2536')
+              .borderRadius(8)
               .onChange((v: string) => {
                 const n = parseInt(v, 10);
                 this.speedLimitKb = isNaN(n) ? 0 : n;
@@ -225,6 +235,7 @@ export struct SettingsPage {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor('#0A0E14')
     .scrollBar(BarState.Auto)
   }
 }

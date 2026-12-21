@@ -15,6 +15,81 @@ export interface PeerSessionCallbacks {
   onClosed: (peer: PeerInfo, reason: string) => void;
   requestNextBlock: (peer: PeerInfo) => BlockRequest | null;
   localBitfield: () => Uint8Array;
+  onMetadataReady: (peer: PeerInfo) => void;
+  onMetadataPiece: (peer: PeerInfo, piece: number, data: Uint8Array, totalSize: number) => void;
+}
+
+function asciiBytes(s: string): Uint8Array {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) {
+    out[i] = s.charCodeAt(i) & 0xFF;
+  }
+  return out;
+}
+
+// 跳过 bencode 字节串（返回下一个值起始位置）
+function skipBencodeString(buf: Uint8Array, pos: number): number {
+  let p = pos;
+  while (p < buf.length && buf[p] >= 0x30 && buf[p] <= 0x39) {
+    p++;
+  }
+  if (p >= buf.length || buf[p] !== 0x3A) {
+    return -1;
+  }
+  let len = 0;
+  for (let i = pos; i < p; i++) {
+    len = len * 10 + (buf[i] - 0x30);
+  }
+  const end = p + 1 + len;
+  return end <= buf.length ? end : -1;
+}
+
+function skipBencodeValue(buf: Uint8Array, pos: number): number {
+  if (pos >= buf.length) {
+    return -1;
+  }
+  const c = buf[pos];
+  if (c === 0x69) { // i...e
+    let p = pos + 1;
+    while (p < buf.length && buf[p] !== 0x65) {
+      p++;
+    }
+    return p < buf.length ? p + 1 : -1;
+  }
+  if (c === 0x6C || c === 0x64) { // l...e / d...e
+    let p = pos + 1;
+    while (p < buf.length && buf[p] !== 0x65) {
+      if (c === 0x64) {
+        p = skipBencodeString(buf, p);
+        if (p < 0) {
+          return -1;
+        }
+      }
+      p = skipBencodeValue(buf, p);
+      if (p < 0) {
+        return -1;
+      }
+    }
+    return p < buf.length ? p + 1 : -1;
+  }
+  if (c >= 0x30 && c <= 0x39) {
+    return skipBencodeString(buf, pos);
+  }
+  return -1;
+}
+
+// 构造 extended 消息：4 字节长度 + msgId(20) + extId + payload
+function buildExtendedMessage(extId: number, payload: Uint8Array): Uint8Array {
+  const bodyLen = 2 + payload.length;
+  const out = new Uint8Array(4 + bodyLen);
+  out[0] = (bodyLen >>> 24) & 0xFF;
+  out[1] = (bodyLen >>> 16) & 0xFF;
+  out[2] = (bodyLen >>> 8) & 0xFF;
+  out[3] = bodyLen & 0xFF;
+  out[4] = 20;
+  out[5] = extId & 0xFF;
+  out.set(payload, 6);
+  return out;
 }
 
 export class BtPeerSession {
@@ -30,6 +105,8 @@ export class BtPeerSession {
   private inflight: number = 0;
   private closedResolve: (() => void) | null = null;
   private readonly MAX_PEER_INFLIGHT = 8;
+  private extensionSupported: boolean = false;
+  private peerUtMetadataId: number = -1;
 
   constructor(peer: PeerInfo, infoHashHex: string, peerId: string, cbs: PeerSessionCallbacks) {
     this.peer = peer;
@@ -98,6 +175,12 @@ export class BtPeerSession {
         this.handshakeDone = true;
         this.recvBuf = this.recvBuf.slice(68);
         this.peer.state = PeerState.CHOKED;
+        this.extensionSupported = hs.extensions.length >= 6 && (hs.extensions[5] & 0x10) !== 0;
+        if (this.extensionSupported) {
+          // BEP-10 扩展握手：声明 ut_metadata，本地扩展 id = 1
+          const extHandshake = asciiBytes('d1:md11:ut_metadatai1eee');
+          await this.sendExtended(0, extHandshake);
+        }
         // 发送本地位图（若有）+ interested（FR-0908）
         const local = this.cbs.localBitfield();
         if (local.length > 0) {
@@ -157,13 +240,79 @@ export class BtPeerSession {
         this.cbs.onBitfield(this.peer, msg.bitfield);
         break;
       case 'piece':
+        this.blockReceived();
         this.cbs.onBlock(this.peer, msg.pieceIndex, msg.begin, msg.block);
         await this.pumpRequests();
+        break;
+      case 'extended':
+        this.dispatchExtended(msg.block);
         break;
       default:
         // extended/unknown：忽略
         break;
     }
+  }
+
+  // BEP-10 / BEP-9 扩展消息处理（ut_metadata）
+  private dispatchExtended(payloadWithId: Uint8Array): void {
+    if (payloadWithId.length < 1) {
+      return;
+    }
+    const extId = payloadWithId[0];
+    const payload = payloadWithId.slice(1);
+    if (extId === 0) {
+      try {
+        const dict = NativeBridge.parseBencode(payload);
+        const mObj = dict['m'];
+        if (mObj !== undefined && mObj !== null && typeof mObj === 'object') {
+          const m = mObj as Record<string, Object>;
+          const ut = m['ut_metadata'];
+          if (typeof ut === 'number' && (ut as number) > 0) {
+            this.peerUtMetadataId = ut as number;
+            this.cbs.onMetadataReady(this.peer);
+          }
+        }
+      } catch (err) {
+        // 忽略非法扩展握手
+      }
+      return;
+    }
+    if (extId === 1) {
+      const headerLen = skipBencodeValue(payload, 0);
+      if (headerLen <= 0 || headerLen > payload.length) {
+        return;
+      }
+      try {
+        const dict = NativeBridge.parseBencode(payload.slice(0, headerLen));
+        const msgTypeObj = dict['msg_type'];
+        if (typeof msgTypeObj !== 'number' || (msgTypeObj as number) !== 1) {
+          return;
+        }
+        const pieceObj = dict['piece'];
+        const totalObj = dict['total_size'];
+        const piece = typeof pieceObj === 'number' ? (pieceObj as number) : 0;
+        const total = typeof totalObj === 'number' ? (totalObj as number) : 0;
+        const data = payload.slice(headerLen);
+        this.cbs.onMetadataPiece(this.peer, piece, data, total);
+      } catch (err) {
+        // 忽略非法元数据分片
+      }
+    }
+  }
+
+  // 请求 ut_metadata 分片（BEP-9）
+  requestMetadataPiece(piece: number): void {
+    if (this.peerUtMetadataId < 0) {
+      return;
+    }
+    const request = asciiBytes(`d8:msg_typei0e5:piecei${piece}ee`);
+    this.sendExtended(this.peerUtMetadataId, request).catch(() => {
+      // 忽略发送失败，由超时/关闭兜底
+    });
+  }
+
+  private sendExtended(extId: number, payload: Uint8Array): Promise<void> {
+    return this.send(buildExtendedMessage(extId, payload));
   }
 
   // 在途块请求补充（单 peer 并发 ≤ MAX_PEER_INFLIGHT）

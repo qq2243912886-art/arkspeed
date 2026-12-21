@@ -36,8 +36,8 @@ export struct TaskCard {
     switch (this.task.type) {
       case TaskType.HTTP:
       case TaskType.HTTPS: return 'HTTP';
-      case TaskType.FTP:
-      case TaskType.FTPS: return 'FTP';
+      case TaskType.FTP: return 'FTP';
+      case TaskType.FTPS: return 'FTPS';
       case TaskType.HLS: return 'HLS';
       case TaskType.DASH: return 'DASH';
       case TaskType.BT: return 'BT';

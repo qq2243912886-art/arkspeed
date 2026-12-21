@@ -6,7 +6,7 @@
 | bundleName | com.arkspeed.downloader |
 | 技术栈 | ArkTS/ArkUI + C++ NAPI 原生内核 |
 | 应用模型 | Stage 模型 |
-| API 版本 | API 12（compatibleSdkVersion 5.0.0(12)） |
+| API 版本 | API 26（compileSdkVersion / compatibleSdkVersion / targetSdkVersion 均为 26.0.1） |
 | 文档版本 | V1.0 |
 | 文档日期 | 2026-12-17 |
 | 设计依据 | docs/spec/requirements.md（V1.0，已确认） |
@@ -54,7 +54,7 @@ ArkSpeed 为**全新绿地工程**（仓库当前不含任何存量业务代码�
 | NFR-04 内存约束 | §6.2（接收缓冲 ≤2 MiB）、§5.6.5（BT piece 缓存 ≤16 MiB）、§11 |
 | NFR-05 错误提示与降级 | §9.1/§9.2（错误码 → 中文文案映射，不暴露堆栈） |
 | NFR-06 UI 响应性 | §8.6（200 ms 状态反馈策略） |
-| NFR-07 兼容性 | §2（工程基线：stage 模型、API 12）、§0.5 |
+| NFR-07 兼容性 | §2（工程基线：stage 模型、API 26）、§0.5 |
 | NFR-08 安全性 | §7.4（凭据本地存储与脱敏）、§9.4（日志脱敏） |
 | NFR-09 稳定性 | §6.4（事件与资源释放）、§9.3（环形缓冲防内存增长）、§11 |
 | NFR-10 速度显示精度 | §6.3（滑动窗口 1s 采样 + 平滑） |
@@ -217,7 +217,7 @@ ArkSpeed/
 ├── AppScope/
 │   ├── app.json5                          # bundleName com.arkspeed.downloader、版本号、图标配置
 │   └── resources/base/element/string.json # app_label（ArkSpeed）
-├── build-profile.json5                    # 根构建配置（API 12，compatibleSdkVersion 5.0.0(12)，externalNativeOptions 指向 cpp/CMakeLists.txt）
+├── build-profile.json5                    # 根构建配置（API 26，compile/compatible/target SDK 均为 26.0.1，externalNativeOptions 指向 cpp/CMakeLists.txt）
 ├── hvigorfile.ts                          # 根 hvigor 构建脚本
 ├── hvigor/
 │   └── hvigor-config.json5                # hvigor 版本锁定

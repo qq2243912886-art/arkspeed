@@ -8,7 +8,7 @@ import { probeHttpMeta } from '../parser/HttpMetaParser';
 import { PathPlanner } from '../core/PathPlanner';
 import { FormatUtil } from '../core/FormatUtil';
 import { genTaskId, DownloadTask } from '../model/DownloadTask';
-import { makeHttpExt } from '../model/ProtocolExt';
+import { makeHttpExt, makeBtExt } from '../model/ProtocolExt';
 
 enum ParseState {
   IDLE,
@@ -165,7 +165,12 @@ struct NewTaskPage {
     const task = new DownloadTask(genTaskId(), this.parsed.url, this.parsed.type,
       finalName, this.saveDir);
     task.totalBytes = this.parsedSize;
-    task.protocolExt = makeHttpExt(this.parsedSize, false);
+    const magnetInfo = this.parsed.magnet;
+    if (this.parsed.type === 'bt' && magnetInfo !== undefined) {
+      task.protocolExt = makeBtExt(magnetInfo.infoHashHex, magnetInfo.trackers);
+    } else {
+      task.protocolExt = makeHttpExt(this.parsedSize, false);
+    }
     if (this.parsed.type === 'ed2k') {
       promptAction.showToast({ message: '实验性功能：ed2k 任务已创建（当前版本仅骨架）' });
     }
@@ -198,6 +203,11 @@ struct NewTaskPage {
         TextInput({ text: this.input, placeholder: '输入 URL / 磁力 / ed2k 链接' })
           .layoutWeight(1)
           .height(44)
+          .fontColor('#E6EAF2')
+          .placeholderColor('#5A6478')
+          .caretColor('#0D9FFB')
+          .backgroundColor('#1C2536')
+          .borderRadius(8)
           .onChange((v: string) => {
             this.input = v;
           })
@@ -263,6 +273,11 @@ struct NewTaskPage {
             TextInput({ text: this.fileName })
               .layoutWeight(1)
               .height(38)
+              .fontColor('#E6EAF2')
+              .placeholderColor('#5A6478')
+              .caretColor('#0D9FFB')
+              .backgroundColor('#1C2536')
+              .borderRadius(8)
               .margin({ left: 10 })
               .onChange((v: string) => {
                 this.fileName = v;

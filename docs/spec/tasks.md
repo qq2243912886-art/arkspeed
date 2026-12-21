@@ -4,7 +4,7 @@
 | --- | --- |
 | 应用名称 | ArkSpeed |
 | bundleName | com.arkspeed.downloader |
-| 平台 | HarmonyOS NEXT（API 12+，Stage 模型） |
+| 平台 | HarmonyOS NEXT（API 26，Stage 模型） |
 | 技术栈 | ArkTS/ArkUI + C++ NAPI 原生内核 |
 | 依据文档 | docs/spec/requirements.md（V1.0 已确认）、docs/spec/design.md（V1.0，工程目录树以第 2 章为准，NAPI 接口以第 3 章 14 个接口为准） |
 | 文档版本 | V1.0 |
@@ -103,7 +103,7 @@ T-39 (静态自检, 依赖 T-01~T-36)
   - `oh-package.json5`
 - **验收标准**：
   - [ ] `AppScope/app.json5` 存在，`bundleName` 为 `com.arkspeed.downloader`，`versionCode`/`versionName` 已填写，图标配置指向 AppScope 资源
-  - [ ] `build-profile.json5` 存在，`compatibleSdkVersion` 为 `5.0.0(12)`，`externalNativeOptions` 指向 `entry/src/main/cpp/CMakeLists.txt`
+  - [ ] `build-profile.json5` 存在，`compileSdkVersion` / `compatibleSdkVersion` / `targetSdkVersion` 均为 `26.0.1`，`externalNativeOptions` 指向 `entry/src/main/cpp/CMakeLists.txt`
   - [ ] `hvigor/hvigor-config.json5` 存在并锁定 hvigor 版本号
   - [ ] `oh-package.json5` 存在，`devDependencies` 含 `@ohos/hypium`
   - [ ] `AppScope/resources/base/element/string.json` 定义 `app_label` 为 `ArkSpeed`
@@ -746,7 +746,7 @@ T-39 (静态自检, 依赖 T-01~T-36)
 | NFR-04 内存约束 | — | T-23（2 MiB 背压）、T-26（16 MiB 上限） |
 | NFR-05 错误提示 | — | T-14、T-17（NativeBridge 映射） |
 | NFR-06 UI 响应性 | — | T-31、T-32 |
-| NFR-07 兼容性 | — | T-01/T-02（API 12 基线）、T-40 |
+| NFR-07 兼容性 | — | T-01/T-02（API 26 基线）、T-40 |
 | NFR-08 安全性 | — | T-15（sanitize）、T-24、T-28（credentials 键） |
 | NFR-09 稳定性 | — | T-29（兜底）、T-15（RingBuffer）、T-32/T-34（Unsubscribe） |
 | NFR-10 速度精度 | — | T-16（SpeedMeter）、T-15（FormatUtil） |

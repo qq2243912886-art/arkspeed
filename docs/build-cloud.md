@@ -9,7 +9,7 @@
 
 ```
 fluxdown/
-├── build-profile.json5          # 根构建配置（API 12，externalNativeOptions 指向 cpp/CMakeLists.txt）
+├── build-profile.json5          # 根构建配置（API 26 / 26.0.1，externalNativeOptions 指向 cpp/CMakeLists.txt）
 ├── oh-package.json5
 ├── hvigorfile.ts
 ├── hvigor/hvigor-config.json5
@@ -112,7 +112,7 @@ cmake -S . -B build && cmake --build build --target arktspeed_test
 | --- | --- | --- |
 | `libarktspeed.so` 未生成 | externalNativeOptions 未生效 | 确认 entry/build-profile.json5 的 abiFilters 与 CMakeLists 路径 |
 | Index.d.ts 类型不匹配 | NAPI 返回结构与声明不一致 | 以 `entry/src/main/cpp/types/libarktspeed/Index.d.ts` 为准核对 napi_*.cpp 返回对象字段 |
-| 云端 SDK 版本不匹配 | compatibleSdkVersion 与云端 SDK 差异 | 云端选择 API 12（5.0.0(12)）及以上运行时 |
+| 云端 SDK 版本不匹配 | compatibleSdkVersion 与云端 SDK 差异 | 云端选择 HarmonyOS 26.0.1（API 26）运行时 |
 | 签名失败（安装被拒） | Profile 包名不匹配 | 确认 AGC Profile 绑定 `com.arkspeed.downloader` |
 
 ## 7. 本环境（沙箱）验证能力记录

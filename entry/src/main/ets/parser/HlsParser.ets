@@ -21,27 +21,53 @@ export interface HlsMediaPlaylist {
 
 // 相对 URL 转绝对（基于清单 URL）
 export function resolveUrl(base: string, relative: string): string {
-  if (relative.startsWith('http://') || relative.startsWith('https://') ||
-    relative.startsWith('ftp://') || relative.startsWith('ftps://')) {
+  if ((/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//).test(relative)) {
     return relative;
   }
-  if (relative.startsWith('/')) {
-    const m = /^[a-zA-Z]+:\/\/[^/]+/.exec(base);
-    return m !== null ? m[0] + relative : relative;
+  const baseMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]+)([^?#]*)/.exec(base);
+  if (baseMatch === null) {
+    return relative;
   }
-  // 相对于 base 所在目录
-  const baseDir = base.substring(0, base.lastIndexOf('/') + 1);
-  // 处理 ../
-  const segments = (baseDir + relative).split('/');
+  const scheme = baseMatch[1];
+  const origin = baseMatch[2];
+  if (relative.startsWith('//')) {
+    return `${scheme}:${relative}`;
+  }
+  let relPath = relative;
+  let suffix = '';
+  const qIdx = relative.indexOf('?');
+  const hIdx = relative.indexOf('#');
+  let cut = -1;
+  if (qIdx >= 0 && hIdx >= 0) {
+    cut = Math.min(qIdx, hIdx);
+  } else if (qIdx >= 0) {
+    cut = qIdx;
+  } else if (hIdx >= 0) {
+    cut = hIdx;
+  }
+  if (cut >= 0) {
+    relPath = relative.substring(0, cut);
+    suffix = relative.substring(cut);
+  }
+  let mergedPath = relPath;
+  if (!relPath.startsWith('/')) {
+    const basePath = baseMatch[3].length > 0 ? baseMatch[3] : '/';
+    const slash = basePath.lastIndexOf('/');
+    const baseDir = slash >= 0 ? basePath.substring(0, slash + 1) : '/';
+    mergedPath = baseDir + relPath;
+  }
+  const segments = mergedPath.split('/');
   const out: string[] = [];
   for (const seg of segments) {
-    if (seg === '..' && out.length > 0) {
-      out.pop();
+    if (seg === '..') {
+      if (out.length > 0) {
+        out.pop();
+      }
     } else if (seg !== '.' && seg.length > 0) {
       out.push(seg);
     }
   }
-  return out.join('/');
+  return `${scheme}://${origin}/${out.join('/')}${suffix}`;
 }
 
 // 主清单：解析 #EXT-X-STREAM-INF 变体列表（FR-0701）

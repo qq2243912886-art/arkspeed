@@ -21,6 +21,7 @@ interface PieceState {
   expectedLength: number;
   received: number;
   blocks: Map<number, Uint8Array>; // begin → block
+  requested: Map<number, boolean>; // begin → 已请求（避免重复请求同一块）
 }
 
 function hasBit(bits: Uint8Array, index: number): boolean {
@@ -134,13 +135,15 @@ export class PieceManager {
         expectedLength: this.pieceLengthOf(idx),
         received: 0,
         blocks: new Map<number, Uint8Array>(),
+        requested: new Map<number, boolean>(),
       };
       this.current = st;
     }
     const c = this.current;
     let begin = 0;
     while (c !== null && begin < c.expectedLength) {
-      if (!c.blocks.has(begin)) {
+      if (!c.blocks.has(begin) && !c.requested.has(begin)) {
+        c.requested.set(begin, true);
         const req: BlockRequest = {
           pieceIndex: c.index,
           begin: begin,
@@ -158,6 +161,7 @@ export class PieceManager {
     if (this.current === null || this.current.index !== pieceIndex) {
       return 'ignore';
     }
+    this.current.requested.delete(begin);
     if (!this.current.blocks.has(begin)) {
       this.current.blocks.set(begin, block);
       this.current.received += block.length;

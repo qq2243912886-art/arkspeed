@@ -84,6 +84,7 @@ export class HlsDownloader extends BaseDownloader {
       netFail: false,
     };
     this.task.protocolExt = ext;
+    this.task.receivedBytes = 0;
     this.task.chunks = [];
     for (let i = 0; i < media.segments.length; i++) {
       const seg = media.segments[i];
@@ -101,13 +102,14 @@ export class HlsDownloader extends BaseDownloader {
         const chunk = this.task.chunks[cursor];
         chunk.status = ChunkStatus.RUNNING;
         try {
-          await this.fetchSegment(chunk);
+          const segBytes = await this.fetchSegment(chunk);
+          chunk.downloaded = segBytes;
           chunk.status = ChunkStatus.DONE;
           if (this.task.protocolExt.type === 'hls') {
             this.task.protocolExt.doneSegments = chunk.index + 1;
             this.task.protocolExt.cursorIndex = chunk.index;
           }
-          this.task.receivedBytes = chunk.index + 1; // 已完成分片数
+          this.task.receivedBytes += segBytes;
           this.emit('chunks');
           this.emit('progress');
           cursor++;
@@ -146,8 +148,8 @@ export class HlsDownloader extends BaseDownloader {
     this.setStatus(TaskStatus.COMPLETED);
   }
 
-  private fetchSegment(chunk: ChunkInfo): Promise<void> {
-    return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
+  private fetchSegment(chunk: ChunkInfo): Promise<number> {
+    return new Promise<number>((resolve: (v: number) => void, reject: (e: Object) => void) => {
       const partPath = FileUtil.partPath(this.task.savePath, this.task.id, chunk.index);
       const req = http.createHttp();
       const options: http.HttpRequestOptions = {
@@ -175,7 +177,7 @@ export class HlsDownloader extends BaseDownloader {
         } finally {
           fs.closeSync(file);
         }
-        resolve();
+        resolve(data.byteLength);
       }).catch((err: Object) => {
         try {
           req.destroy();

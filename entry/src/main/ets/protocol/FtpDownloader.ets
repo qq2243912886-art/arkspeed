@@ -54,7 +54,11 @@ function parsePASV(reply: string): PasvEndpoint | null {
 export class FtpDownloader extends BaseDownloader {
   private ctrl: socket.TCPSocket | null = null;
   private dataSocket: socket.TCPSocket | null = null;
+  private ctrlTls: socket.TLSSocket | null = null;
+  private dataTls: socket.TLSSocket | null = null;
+  private useTls: boolean = false;
   private ctrlBuf: string = '';
+  private multiReplyCode: string = '';
   private replyQueue: string[] = [];
   private replyWaiters: Array<(reply: string) => void> = [];
   private dataFile: fs.File | null = null;
@@ -69,25 +73,47 @@ export class FtpDownloader extends BaseDownloader {
     const port = parsed.port;
     this.task.protocolExt = makeFtpExt(host, port);
 
-    await this.log(LogLevel.INFO, LogEvent.CONNECT, `连接 FTP 服务器 ${host}:${port}`);
-    // 1. 控制通道
-    const ctrlSock = socket.constructTCPSocketInstance();
-    this.ctrl = ctrlSock;
+    this.useTls = this.task.url.toLowerCase().startsWith('ftps://') || parsed.scheme === 'ftps';
+    await this.log(LogLevel.INFO, LogEvent.CONNECT,
+      `连接 ${this.useTls ? 'FTPS' : 'FTP'} 服务器 ${host}:${port}`);
+    // 1. 控制通道（FTPS：990 端口隐式 TLS）
     const localAddr: socket.NetAddress = { address: '0.0.0.0', port: 0, family: 1 };
-    await ctrlSock.bind(localAddr);
-    ctrlSock.on('message', (value: socket.SocketMessageInfo) => {
-      this.onCtrlData(value.message);
-    });
     const remoteAddr: socket.NetAddress = { address: host, port: port, family: 1 };
-    const connectOpts: socket.TCPConnectOptions = {
-      address: remoteAddr,
-      timeout: FTP_TIMEOUT_MS,
-    };
-    await ctrlSock.connect(connectOpts);
+    if (this.useTls) {
+      const tlsSock = socket.constructTLSSocketInstance();
+      this.ctrlTls = tlsSock;
+      await tlsSock.bind(localAddr);
+      tlsSock.on('message', (value: socket.SocketMessageInfo) => {
+        this.onCtrlData(value.message);
+      });
+      const secureOptions: socket.TLSSecureOptions = {
+        protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13],
+        useRemoteCipherPrefer: true,
+      };
+      const tlsOpts: socket.TLSConnectOptions = {
+        address: remoteAddr,
+        secureOptions: secureOptions,
+        timeout: FTP_TIMEOUT_MS,
+      };
+      await tlsSock.connect(tlsOpts);
+    } else {
+      const ctrlSock = socket.constructTCPSocketInstance();
+      this.ctrl = ctrlSock;
+      await ctrlSock.bind(localAddr);
+      ctrlSock.on('message', (value: socket.SocketMessageInfo) => {
+        this.onCtrlData(value.message);
+      });
+      const connectOpts: socket.TCPConnectOptions = {
+        address: remoteAddr,
+        timeout: FTP_TIMEOUT_MS,
+      };
+      await ctrlSock.connect(connectOpts);
+    }
 
     // 2. 登录序列（FR-0601；FR-0605 530 → 中文文案）
     const greeting = await this.expectReply();
     if (!greeting.startsWith('220')) {
+      await this.log(LogLevel.WARN, LogEvent.CONNECT, `FTP 握手响应异常：${greeting}`);
       throw new AppError(AppErrCode.E_PROTO, '协议错误', `bad greeting: ${greeting}`);
     }
     const user = parsed.user.length > 0 ? parsed.user : 'anonymous';
@@ -103,10 +129,22 @@ export class FtpDownloader extends BaseDownloader {
     } else if (!userReply.startsWith('230')) {
       throw new AppError(AppErrCode.E_PROTO, 'FTP 登录失败，请检查用户名/密码', userReply);
     }
+    await this.log(LogLevel.INFO, LogEvent.CONNECT, 'FTP 登录成功');
 
     // 3. TYPE I 二进制
     await this.sendCmd('TYPE I');
     await this.expectReply();
+
+    if (this.useTls) {
+      await this.sendCmd('PBSZ 0');
+      await this.expectReply();
+      await this.sendCmd('PROT P');
+      const protReply = await this.expectReply();
+      await this.log(LogLevel.INFO, LogEvent.CONNECT, `FTPS PROT 协商：${protReply}`);
+      if (!protReply.startsWith('200')) {
+        throw new AppError(AppErrCode.E_PROTO, 'FTPS 数据通道加密协商失败', protReply);
+      }
+    }
 
     // 4. SIZE 获取大小（FR-0602 sizeKnown）
     let size = -1;
@@ -162,14 +200,33 @@ export class FtpDownloader extends BaseDownloader {
     this.dataWritten = resumeOffset;
     this.dataEnded = false;
     this.dataError = '';
-    const dataSock = socket.constructTCPSocketInstance();
-    this.dataSocket = dataSock;
-    dataSock.on('message', (value: socket.SocketMessageInfo) => {
-      this.onData(value.message);
-    });
     const dataAddr: socket.NetAddress = { address: ep.ip, port: ep.port, family: 1 };
-    const dataOpts: socket.TCPConnectOptions = { address: dataAddr, timeout: FTP_TIMEOUT_MS };
-    await dataSock.connect(dataOpts);
+    if (this.useTls) {
+      const dataTlsSock = socket.constructTLSSocketInstance();
+      this.dataTls = dataTlsSock;
+      await dataTlsSock.bind(localAddr);
+      dataTlsSock.on('message', (value: socket.SocketMessageInfo) => {
+        this.onData(value.message);
+      });
+      const dataSecure: socket.TLSSecureOptions = {
+        protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13],
+        useRemoteCipherPrefer: true,
+      };
+      const dataTlsOpts: socket.TLSConnectOptions = {
+        address: dataAddr,
+        secureOptions: dataSecure,
+        timeout: FTP_TIMEOUT_MS,
+      };
+      await dataTlsSock.connect(dataTlsOpts);
+    } else {
+      const dataSock = socket.constructTCPSocketInstance();
+      this.dataSocket = dataSock;
+      dataSock.on('message', (value: socket.SocketMessageInfo) => {
+        this.onData(value.message);
+      });
+      const dataOpts: socket.TCPConnectOptions = { address: dataAddr, timeout: FTP_TIMEOUT_MS };
+      await dataSock.connect(dataOpts);
+    }
 
     if (restSupported && resumeOffset > 0) {
       await this.sendCmd(`REST ${resumeOffset}`);
@@ -197,6 +254,11 @@ export class FtpDownloader extends BaseDownloader {
       throw new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', this.dataError);
     }
     if (!finalReply.startsWith('226') && !finalReply.startsWith('250')) {
+      await this.log(LogLevel.WARN, LogEvent.VERIFY, `FTP 传输结束响应异常：${finalReply}`);
+      if (finalReply.startsWith('425')) {
+        throw new AppError(AppErrCode.E_UNSUPPORTED,
+          'FTPS 服务器要求 TLS 会话复用，当前版本暂不支持', finalReply);
+      }
       throw new AppError(AppErrCode.E_PROTO, '协议错误', finalReply);
     }
 
@@ -226,12 +288,27 @@ export class FtpDownloader extends BaseDownloader {
     while ((idx = this.ctrlBuf.indexOf('\r\n')) >= 0) {
       const line = this.ctrlBuf.substring(0, idx);
       this.ctrlBuf = this.ctrlBuf.substring(idx + 2);
-      this.replyQueue.push(line);
-      const waiter = this.replyWaiters.shift();
-      if (waiter !== undefined) {
-        waiter(line);
+      if (this.multiReplyCode.length > 0) {
+        // 多行响应：等待 "ddd " 终止行；续行可能带 "ddd-" 前缀，也可能是无前缀的缩进文本
+        if (/^\d{3} /.test(line)) {
+          this.multiReplyCode = '';
+          this.pushReply(line);
+        }
+      } else if (/^\d{3}-/.test(line)) {
+        this.multiReplyCode = line.substring(0, 3);
+      } else {
+        this.pushReply(line);
       }
     }
+  }
+
+  private pushReply(line: string): void {
+    const waiter = this.replyWaiters.shift();
+    if (waiter !== undefined) {
+      waiter(line);
+      return;
+    }
+    this.replyQueue.push(line);
   }
 
   private onData(message: ArrayBuffer): void {
@@ -254,15 +331,31 @@ export class FtpDownloader extends BaseDownloader {
 
   private sendCmd(cmd: string): Promise<void> {
     return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
+      const payload = `${cmd}\r\n`;
+      const onFail = (err: Object): void => {
+        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `send: ${JSON.stringify(err)}`));
+      };
+      if (this.useTls) {
+        if (this.ctrlTls === null) {
+          reject(new AppError(AppErrCode.E_PROTO, '协议错误', 'control channel closed'));
+          return;
+        }
+        this.ctrlTls.send(payload).then(() => {
+          resolve();
+        }).catch((err: Object) => {
+          onFail(err);
+        });
+        return;
+      }
       if (this.ctrl === null) {
         reject(new AppError(AppErrCode.E_PROTO, '协议错误', 'control channel closed'));
         return;
       }
-      const sendOpts: socket.TCPSendOptions = { data: `${cmd}\r\n` };
+      const sendOpts: socket.TCPSendOptions = { data: payload };
       this.ctrl.send(sendOpts).then(() => {
         resolve();
       }).catch((err: Object) => {
-        reject(new AppError(AppErrCode.E_NET, '网络错误，请稍后重试', `send: ${JSON.stringify(err)}`));
+        onFail(err);
       });
     });
   }
@@ -301,6 +394,12 @@ export class FtpDownloader extends BaseDownloader {
       });
       this.dataSocket = null;
     }
+    if (this.dataTls !== null) {
+      this.dataTls.close().catch((err: Object) => {
+        // 忽略
+      });
+      this.dataTls = null;
+    }
   }
 
   private async quit(): Promise<void> {
@@ -310,10 +409,14 @@ export class FtpDownloader extends BaseDownloader {
       if (this.ctrl !== null) {
         await this.ctrl.close();
       }
+      if (this.ctrlTls !== null) {
+        await this.ctrlTls.close();
+      }
     } catch (err) {
       // 忽略
     }
     this.ctrl = null;
+    this.ctrlTls = null;
   }
 
   async pause(): Promise<void> {

@@ -44,6 +44,11 @@ napi_value MakePeerWireMessage(napi_env env, const PwMessage& m) {
         napi_set_named_property(env, obj, "block",
                                 MakeUint8Array(env, m.payload.data(), m.payload.size()));
     }
+    if (m.kind > PW_MSG_CANCEL) {
+        // 扩展消息/未知消息：payload 回传给 ArkTS（首字节为 extended message id）
+        napi_set_named_property(env, obj, "block",
+                                MakeUint8Array(env, m.payload.data(), m.payload.size()));
+    }
     if (m.kind == PW_MSG_REQUEST || m.kind == PW_MSG_CANCEL) {
         napi_value v;
         napi_create_int64(env, static_cast<int64_t>(m.length), &v);
@@ -269,7 +274,7 @@ static napi_value ParsePeerMessage(napi_env env, napi_callback_info info) {
     napi_set_named_property(env, result, "messages", arr);
     napi_set_named_property(env, result, "consumedBytes", consumedVal);
     napi_set_named_property(env, result, "needMore", needMoreVal);
-    return result;
+    return MakeOkResult(env, result);
 }
 
 size_t AppendPeerWireExports(napi_property_descriptor* desc, size_t used) {

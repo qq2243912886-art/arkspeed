@@ -67,10 +67,10 @@ export class DashDownloader extends BaseDownloader {
     // 4. 展开分片 URL（init + media × segmentCount）
     const urls: string[] = [];
     if (best.initialization.length > 0) {
-      urls.push(expandSegmentUrl(best.initialization, this.task.url, best, 0));
+      urls.push(expandSegmentUrl(best.initialization, this.task.url, best, best.startNumber));
     }
-    for (let i = 1; i <= best.segmentCount; i++) {
-      urls.push(expandSegmentUrl(best.mediaTemplate, this.task.url, best, i));
+    for (let i = 0; i < best.segmentCount; i++) {
+      urls.push(expandSegmentUrl(best.mediaTemplate, this.task.url, best, best.startNumber + i));
     }
     if (urls.length === 0) {
       throw new AppError(AppErrCode.E_PARSE, '无法识别的链接，请检查格式', 'no segments');
@@ -89,6 +89,7 @@ export class DashDownloader extends BaseDownloader {
       netFail: false,
     };
     this.task.protocolExt = ext;
+    this.task.receivedBytes = 0;
     this.task.chunks = [];
     for (let i = 0; i < urls.length; i++) {
       const chunk = new ChunkInfo(i, ChunkKind.SEGMENT, -1, -1, urls[i]);
@@ -103,13 +104,14 @@ export class DashDownloader extends BaseDownloader {
         const chunk = this.task.chunks[cursor];
         chunk.status = ChunkStatus.RUNNING;
         try {
-          await this.fetchSegment(chunk);
+          const segBytes = await this.fetchSegment(chunk);
+          chunk.downloaded = segBytes;
           chunk.status = ChunkStatus.DONE;
           if (this.task.protocolExt.type === 'dash') {
             this.task.protocolExt.doneSegments = chunk.index + 1;
             this.task.protocolExt.cursorIndex = chunk.index;
           }
-          this.task.receivedBytes = chunk.index + 1;
+          this.task.receivedBytes += segBytes;
           this.emit('chunks');
           this.emit('progress');
           cursor++;
@@ -148,8 +150,8 @@ export class DashDownloader extends BaseDownloader {
     this.setStatus(TaskStatus.COMPLETED);
   }
 
-  private fetchSegment(chunk: ChunkInfo): Promise<void> {
-    return new Promise<void>((resolve: (v: void) => void, reject: (e: Object) => void) => {
+  private fetchSegment(chunk: ChunkInfo): Promise<number> {
+    return new Promise<number>((resolve: (v: number) => void, reject: (e: Object) => void) => {
       const partPath = FileUtil.partPath(this.task.savePath, this.task.id, chunk.index);
       const req = http.createHttp();
       const options: http.HttpRequestOptions = {
@@ -177,7 +179,7 @@ export class DashDownloader extends BaseDownloader {
         } finally {
           fs.closeSync(file);
         }
-        resolve();
+        resolve(data.byteLength);
       }).catch((err: Object) => {
         try {
           req.destroy();

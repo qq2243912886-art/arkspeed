@@ -10,6 +10,7 @@ export interface DashRepresentation {
   mediaTemplate: string;  // media 模板（$RepresentationID$/$Number$ 等）
   segmentCount: number;   // 分片总数（按 SegmentTimeline 或 duration 计算）
   segmentDuration: number;
+  startNumber: number;    // 首个分片编号（默认 1）
 }
 
 export interface DashParseResult {
@@ -17,6 +18,27 @@ export interface DashParseResult {
   hasSegmentBase: boolean;   // SegmentBase 寻址 → 不支持
   hasDrm: boolean;           // ContentProtection → 不支持
   isDynamic: boolean;        // 直播 → 不支持
+}
+
+interface DashTemplate {
+  attrs: string;
+  body: string;
+  found: boolean;
+}
+
+function findTemplate(xml: string): DashTemplate {
+  const tplRegex = /<SegmentTemplate\b([^>]*?)\s*(?:\/>|>([\s\S]*?)<\/SegmentTemplate>)/i;
+  const m = tplRegex.exec(xml);
+  if (m === null) {
+    const empty: DashTemplate = { attrs: '', body: '', found: false };
+    return empty;
+  }
+  const tpl: DashTemplate = {
+    attrs: m[1],
+    body: m[2] !== undefined ? m[2] : '',
+    found: true,
+  };
+  return tpl;
 }
 
 export function parseMpd(content: string): DashParseResult {
@@ -28,43 +50,69 @@ export function parseMpd(content: string): DashParseResult {
       /<MPD[^>]*type\s*=\s*'dynamic'/i.test(content),
   };
 
-  // 提取每个 <Representation ...>...</Representation> 块
-  const repRegex = /<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi;
-  const tplRegex = /<SegmentTemplate\b([^>]*)(?:\/>|>([\s\S]*?)<\/SegmentTemplate>)/i;
-  let repMatch = repRegex.exec(content);
+  const adaptRegex = /<AdaptationSet\b([^>]*?)(?:\/>|>([\s\S]*?)<\/AdaptationSet>)/gi;
+  let adaptMatch = adaptRegex.exec(content);
+  let foundAdaptation = false;
+  while (adaptMatch !== null) {
+    foundAdaptation = true;
+    const adaptAttrs = adaptMatch[1];
+    const adaptBody = adaptMatch[2] !== undefined ? adaptMatch[2] : '';
+    // AdaptationSet 级 SegmentTemplate（位于 Representation 之前的模板）
+    const repIdx = adaptBody.search(/<Representation\b/i);
+    const adaptHead = repIdx >= 0 ? adaptBody.substring(0, repIdx) : adaptBody;
+    const adaptTpl = findTemplate(adaptHead);
+    parseRepresentations(adaptAttrs, adaptBody, adaptTpl, content, result);
+    adaptMatch = adaptRegex.exec(content);
+  }
+  if (!foundAdaptation) {
+    const noTpl: DashTemplate = { attrs: '', body: '', found: false };
+    parseRepresentations('', content, noTpl, content, result);
+  }
+  return result;
+}
+
+function parseRepresentations(adaptAttrs: string, adaptBody: string, adaptTpl: DashTemplate,
+  content: string, result: DashParseResult): void {
+  const contentType = getAttr(adaptAttrs, 'contentType');
+  const repRegex = /<Representation\b([^>]*?)\s*(?:\/>|>([\s\S]*?)<\/Representation>)/gi;
+  let repMatch = repRegex.exec(adaptBody);
   while (repMatch !== null) {
     const attrs = repMatch[1];
-    const body = repMatch[2];
+    const body = repMatch[2] !== undefined ? repMatch[2] : '';
     const id = getAttr(attrs, 'id');
     const bandwidth = parseInt(getAttr(attrs, 'bandwidth') || '0', 10);
-    const mimeType = getAttr(attrs, 'mimeType') || '';
+    let mimeType = getAttr(attrs, 'mimeType');
+    if (mimeType.length === 0 && contentType.length > 0) {
+      mimeType = `${contentType}/mp4`;
+    }
 
-    const tplMatch = tplRegex.exec(body);
+    const repTpl = findTemplate(body);
+    const tpl = repTpl.found ? repTpl : adaptTpl;
     let initialization = '';
     let mediaTemplate = '';
     let segmentCount = 0;
     let segmentDuration = 0;
-    if (tplMatch !== null) {
-      const tplAttrs = tplMatch[1] + (tplMatch[2] !== undefined ? ' ' + tplMatch[2] : '');
-      initialization = getAttr(tplAttrs, 'initialization') || '';
-      mediaTemplate = getAttr(tplAttrs, 'media') || '';
-      const dur = getAttr(tplAttrs, 'duration');
-      const timescale = parseInt(getAttr(tplAttrs, 'timescale') || '1', 10) || 1;
-      if (dur !== null && dur !== '') {
+    let startNumber = 1;
+    if (tpl.found) {
+      initialization = getAttr(tpl.attrs, 'initialization') || '';
+      mediaTemplate = getAttr(tpl.attrs, 'media') || '';
+      const dur = getAttr(tpl.attrs, 'duration');
+      const timescale = parseInt(getAttr(tpl.attrs, 'timescale') || '1', 10) || 1;
+      const startNumStr = getAttr(tpl.attrs, 'startNumber');
+      if (startNumStr.length > 0) {
+        const parsedStart = parseInt(startNumStr, 10);
+        if (!isNaN(parsedStart) && parsedStart >= 0) {
+          startNumber = parsedStart;
+        }
+      }
+      if (dur.length > 0) {
         segmentDuration = parseFloat(dur) / timescale;
       }
-      // SegmentTimeline 计数
+      // SegmentTimeline 计数（支持 r 重复次数）
       const tlRegex = /<SegmentTimeline[^>]*>([\s\S]*?)<\/SegmentTimeline>/i;
-      const tlMatch = tlRegex.exec(body);
+      const tlMatch = tlRegex.exec(tpl.body);
       if (tlMatch !== null) {
-        const sRegex = /<S\b[^>]*>/gi;
-        let count = 0;
-        let sMatch = sRegex.exec(tlMatch[1]);
-        while (sMatch !== null) {
-          count++;
-          sMatch = sRegex.exec(tlMatch[1]);
-        }
-        segmentCount = count;
+        segmentCount = countTimeline(tlMatch[1]);
       } else if (segmentDuration > 0) {
         // 用 mediaPresentationDuration / segmentDuration 估算
         const totalDur = getMpdDuration(content);
@@ -83,12 +131,31 @@ export function parseMpd(content: string): DashParseResult {
         mediaTemplate: mediaTemplate,
         segmentCount: segmentCount,
         segmentDuration: segmentDuration,
+        startNumber: startNumber,
       };
       result.representations.push(rep);
     }
-    repMatch = repRegex.exec(content);
+    repMatch = repRegex.exec(adaptBody);
   }
-  return result;
+}
+
+function countTimeline(xml: string): number {
+  const sRegex = /<S\b([^>]*)\/?>/gi;
+  let count = 0;
+  let sMatch = sRegex.exec(xml);
+  while (sMatch !== null) {
+    const rStr = getAttr(sMatch[1], 'r');
+    let repeat = 0;
+    if (rStr.length > 0) {
+      const r = parseInt(rStr, 10);
+      if (!isNaN(r) && r > 0) {
+        repeat = r;
+      }
+    }
+    count += 1 + repeat;
+    sMatch = sRegex.exec(xml);
+  }
+  return count;
 }
 
 // 选最高带宽的非音频表示（FR-0801）
@@ -135,7 +202,7 @@ function getAttr(attrs: string, name: string): string {
 }
 
 function getMpdDuration(content: string): number {
-  const m = /mediaPresentationDuration\s*=\s*"PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?([\d.]+(?:S))?"/.exec(content);
+  const m = /mediaPresentationDuration\s*=\s*"PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?([\d.]+S)?"/.exec(content);
   if (m === null) {
     return 0;
   }
