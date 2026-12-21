@@ -1,6 +1,13 @@
 #!/usr/bin/env zsh
-# ArkSpeed 图标生成器（zsh + 内建 printf %02X，无外部依赖）
-# 生成 64x64 RGBA PNG：app_icon / foreground / background
+# 已停用：正式图标是 1024×1024 分层 PNG，放在
+# entry/src/main/resources/base/media/ 与 AppScope/resources/base/media/。
+# 本脚本原先生成 64×64 占位图，直接运行会覆盖正式图标。
+# 仅在明确需要恢复占位图时使用：scripts/gen_icons.sh --force [输出目录]
+if [[ "${1:-}" != "--force" ]]; then
+  print "ArkSpeed 图标已是设计稿，拒绝覆盖。若要生成旧的 64×64 占位图，请加 --force。"
+  exit 0
+fi
+shift
 OUT_DIR="${1:-.}"
 typeset -A CRC_TABLE
 
