@@ -28,4 +28,5 @@ Thumbs.db
 # 临时与日志
 *.log
 *.tmp
+.cache/
 arkspeed-project.zip

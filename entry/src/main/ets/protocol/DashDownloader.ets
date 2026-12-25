@@ -14,7 +14,7 @@ import { makeDashExt, DashExt } from '../model/ProtocolExt';
 import { parseMpd, selectBestRepresentation, expandSegmentUrl, DashRepresentation } from '../parser/DashParser';
 import { TaskLog } from '../model/TaskLog';
 
-const SEGMENT_CONCURRENCY = 3;
+const SEGMENT_CONCURRENCY = 8;
 const DASH_TIMEOUT_MS = 15000;
 
 function toError(e: Object): Error {
@@ -98,30 +98,37 @@ export class DashDownloader extends BaseDownloader {
     this.emit('chunks');
 
     // 5. 并发下载（滑动窗口）
-    let cursor = 0;
+    let nextIndex = 0;
     const runNext = async (): Promise<void> => {
-      while (cursor < this.task.chunks.length && !this.pauseRequested && !this.destroyed) {
-        const chunk = this.task.chunks[cursor];
-        chunk.status = ChunkStatus.RUNNING;
-        try {
-          const segBytes = await this.fetchSegment(chunk);
-          chunk.downloaded = segBytes;
-          chunk.status = ChunkStatus.DONE;
-          if (this.task.protocolExt.type === 'dash') {
-            this.task.protocolExt.doneSegments = chunk.index + 1;
-            this.task.protocolExt.cursorIndex = chunk.index;
+      while (!this.pauseRequested && !this.destroyed) {
+        if (nextIndex >= this.task.chunks.length) {
+          break;
+        }
+        const chunk = this.task.chunks[nextIndex];
+        nextIndex++;
+        let finished = false;
+        while (!finished && !this.pauseRequested && !this.destroyed) {
+          chunk.status = ChunkStatus.RUNNING;
+          try {
+            const segBytes = await this.fetchSegment(chunk);
+            chunk.downloaded = segBytes;
+            chunk.status = ChunkStatus.DONE;
+            if (this.task.protocolExt.type === 'dash') {
+              this.task.protocolExt.doneSegments = chunk.index + 1;
+              this.task.protocolExt.cursorIndex = chunk.index;
+            }
+            this.task.receivedBytes += segBytes;
+            this.emit('chunks');
+            this.emit('progress');
+            finished = true;
+          } catch (err) {
+            chunk.retryCount++;
+            if (chunk.retryCount > 3) {
+              chunk.status = ChunkStatus.FAILED;
+              throw toError(err);
+            }
+            await sleep(1000 * chunk.retryCount);
           }
-          this.task.receivedBytes += segBytes;
-          this.emit('chunks');
-          this.emit('progress');
-          cursor++;
-        } catch (err) {
-          chunk.retryCount++;
-          if (chunk.retryCount > 3) {
-            chunk.status = ChunkStatus.FAILED;
-            throw toError(err);
-          }
-          await sleep(1000 * chunk.retryCount);
         }
       }
     };

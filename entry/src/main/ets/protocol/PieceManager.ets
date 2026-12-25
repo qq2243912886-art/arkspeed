@@ -8,6 +8,7 @@ import { NativeBridge } from '../native/NativeBridge';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
 const BLOCK_SIZE = 16384; // 16 KiB 标准块
+const REQUEST_STALE_MS = 20000; // 块请求超时未回 → 允许重新派给其它 peer
 
 // 块请求描述（peer 会话经此向 PieceManager 申请块）
 export interface BlockRequest {
@@ -21,7 +22,8 @@ interface PieceState {
   expectedLength: number;
   received: number;
   blocks: Map<number, Uint8Array>; // begin → block
-  requested: Map<number, boolean>; // begin → 已请求（避免重复请求同一块）
+  requested: Map<number, number>; // begin → 请求时间戳（避免重复请求同一块，超时可重派）
+  requestedBy: Map<number, string>; // begin → 请求方标识（断开时释放）
 }
 
 function hasBit(bits: Uint8Array, index: number): boolean {
@@ -123,8 +125,9 @@ export class PieceManager {
     return this.totalSize - this.pieceLength * (this.pieceCount - 1);
   }
 
-  // 生成对当前 piece 的下一个块请求（返回 null 表示该 piece 已收满待校验）
-  nextBlockRequest(): BlockRequest | null {
+  // 生成对当前 piece 的下一个块请求（返回 null 表示该 piece 已收满/在途待校验）
+  // requester：请求方标识（ip:port），用于断开时释放名下在途块
+  nextBlockRequest(requester: string = ''): BlockRequest | null {
     if (this.current === null) {
       const idx = this.nextNeededPiece();
       if (idx < 0) {
@@ -135,25 +138,46 @@ export class PieceManager {
         expectedLength: this.pieceLengthOf(idx),
         received: 0,
         blocks: new Map<number, Uint8Array>(),
-        requested: new Map<number, boolean>(),
+        requested: new Map<number, number>(),
+        requestedBy: new Map<number, string>(),
       };
       this.current = st;
     }
     const c = this.current;
     let begin = 0;
+    const now = Date.now();
     while (c !== null && begin < c.expectedLength) {
-      if (!c.blocks.has(begin) && !c.requested.has(begin)) {
-        c.requested.set(begin, true);
-        const req: BlockRequest = {
-          pieceIndex: c.index,
-          begin: begin,
-          length: Math.min(BLOCK_SIZE, c.expectedLength - begin),
-        };
-        return req;
+      if (!c.blocks.has(begin)) {
+        const reqAt = c.requested.get(begin);
+        if (reqAt === undefined || now - reqAt >= REQUEST_STALE_MS) {
+          // 未请求过，或请求已超时未回（原 peer 卡住/断开）→ 重新派发
+          c.requested.set(begin, now);
+          c.requestedBy.set(begin, requester);
+          const req: BlockRequest = {
+            pieceIndex: c.index,
+            begin: begin,
+            length: Math.min(BLOCK_SIZE, c.expectedLength - begin),
+          };
+          return req;
+        }
       }
       begin += BLOCK_SIZE;
     }
-    return null; // 全部块已收 → 待校验
+    return null; // 全部块已收或在途 → 待校验/等待
+  }
+
+  // 请求方断开/关闭时释放它名下尚未回传的块请求，供其它 peer 立即接手
+  releaseRequester(requester: string): void {
+    const c = this.current;
+    if (c === null) {
+      return;
+    }
+    for (let begin = 0; begin < c.expectedLength; begin += BLOCK_SIZE) {
+      if (c.requestedBy.get(begin) === requester) {
+        c.requested.delete(begin);
+        c.requestedBy.delete(begin);
+      }
+    }
   }
 
   // 收到块：暂存；收满返回 'verify'，否则 'collecting'
@@ -162,6 +186,7 @@ export class PieceManager {
       return 'ignore';
     }
     this.current.requested.delete(begin);
+    this.current.requestedBy.delete(begin);
     if (!this.current.blocks.has(begin)) {
       this.current.blocks.set(begin, block);
       this.current.received += block.length;

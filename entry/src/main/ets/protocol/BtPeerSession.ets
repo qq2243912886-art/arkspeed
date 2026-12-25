@@ -7,6 +7,7 @@ import { NativeBridge, NativePeerWireMessage } from '../native/NativeBridge';
 import { BlockRequest } from './PieceManager';
 
 const RECV_BUF_LIMIT = 256 * 1024; // 单 peer 接收缓冲上限（NFR-04）
+const PEER_IDLE_TIMEOUT_MS = 120 * 1000; // 连接后长时间无任何数据（含 keepalive）→ 关闭
 
 export interface PeerSessionCallbacks {
   onBitfield: (peer: PeerInfo, bitfield: Uint8Array) => void;
@@ -104,6 +105,7 @@ export class BtPeerSession {
   private handshakeDone: boolean = false;
   private inflight: number = 0;
   private closedResolve: (() => void) | null = null;
+  private idleTimer: number = -1;
   private readonly MAX_PEER_INFLIGHT = 8;
   private extensionSupported: boolean = false;
   private peerUtMetadataId: number = -1;
@@ -129,6 +131,7 @@ export class BtPeerSession {
       };
       const connectOpts: socket.TCPConnectOptions = { address: remoteAddr, timeout: 10000 };
       await this.sock.connect(connectOpts);
+      this.resetIdleTimer();
 
       // 握手（FR-0905）
       this.peer.state = PeerState.HANDSHAKING;
@@ -150,7 +153,21 @@ export class BtPeerSession {
     });
   }
 
+  private resetIdleTimer(): void {
+    if (this.idleTimer >= 0) {
+      clearTimeout(this.idleTimer);
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = -1;
+      this.close('idle timeout');
+    }, PEER_IDLE_TIMEOUT_MS);
+  }
+
   private async onData(data: Uint8Array): Promise<void> {
+    if (!this.running) {
+      return;
+    }
+    this.resetIdleTimer();
     // 拼接接收缓冲（上限保护 NFR-04）
     if (this.recvBuf.length + data.length > RECV_BUF_LIMIT) {
       this.close('recv buffer overflow');
@@ -226,6 +243,7 @@ export class BtPeerSession {
       case 'choke':
         this.peerChoking = true;
         this.peer.state = PeerState.CHOKED;
+        this.inflight = 0; // 被 choke 后原在途请求不会再回；计数清零，块由 PieceManager 超时/断开释放
         break;
       case 'unchoke':
         this.peerChoking = false;
@@ -355,6 +373,10 @@ export class BtPeerSession {
       return;
     }
     this.running = false;
+    if (this.idleTimer >= 0) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = -1;
+    }
     this.peer.state = PeerState.CLOSED;
     try {
       this.sock.close();

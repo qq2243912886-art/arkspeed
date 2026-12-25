@@ -24,13 +24,13 @@ static napi_value CalcEd2kHashFinal(napi_env env, napi_callback_info info) {
     if (!GetArgStringArray(env, info, blockHashes)) {
         return MakeErrResult(env, 1001, "argument must be string[] of block hashes");
     }
-    // totalSize 未知场景：由调用方按 aMule 特例规则追加空块哈希；
-    // 此处按传入块数推导：0 块 → 空文件；1 块 → 块哈希本身；≥2 块 → 合并。
+    // totalSize 未知场景：按非整除语义推导（aMule 整除空块特例由 ArkTS 侧显式处理）
+    // 0 块 → 空文件；1 块 → 块哈希本身；≥2 块 → 合并各块哈希
     uint64_t derivedSize = 0;
     if (blockHashes.size() == 1) {
-        derivedSize = ED2K_CHUNK_SIZE; // 非整除单块语义（追加空块由 ArkTS 侧显式处理）
+        derivedSize = 1;
     } else if (blockHashes.size() > 1) {
-        derivedSize = ED2K_CHUNK_SIZE * (blockHashes.size() - 1) + 1; // 强制非整除，按纯合并
+        derivedSize = ED2K_CHUNK_SIZE * (blockHashes.size() - 1) + 1;
     }
     std::string finalHex = ed2k_final_hash(blockHashes, derivedSize);
     if (finalHex.empty() && !blockHashes.empty()) {

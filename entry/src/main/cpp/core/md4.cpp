@@ -44,22 +44,22 @@ void processBlock(Md4Ctx& ctx, const uint8_t* block) {
     b = rol(b + (c & d | ~c & a) + x[15], 19);
 
     // Round 2
-    a = rol(a + (b | c | d) + x[0] + 0x5A827999u, 3);
-    d = rol(d + (a | b | c) + x[4] + 0x5A827999u, 5);
-    c = rol(c + (d | a | b) + x[8] + 0x5A827999u, 9);
-    b = rol(b + (c | d | a) + x[12] + 0x5A827999u, 13);
-    a = rol(a + (b | c | d) + x[1] + 0x5A827999u, 3);
-    d = rol(d + (a | b | c) + x[5] + 0x5A827999u, 5);
-    c = rol(c + (d | a | b) + x[9] + 0x5A827999u, 9);
-    b = rol(b + (c | d | a) + x[13] + 0x5A827999u, 13);
-    a = rol(a + (b | c | d) + x[2] + 0x5A827999u, 3);
-    d = rol(d + (a | b | c) + x[6] + 0x5A827999u, 5);
-    c = rol(c + (d | a | b) + x[10] + 0x5A827999u, 9);
-    b = rol(b + (c | d | a) + x[14] + 0x5A827999u, 13);
-    a = rol(a + (b | c | d) + x[3] + 0x5A827999u, 3);
-    d = rol(d + (a | b | c) + x[7] + 0x5A827999u, 5);
-    c = rol(c + (d | a | b) + x[11] + 0x5A827999u, 9);
-    b = rol(b + (c | d | a) + x[15] + 0x5A827999u, 13);
+    a = rol(a + ((b & c) | (b & d) | (c & d)) + x[0] + 0x5A827999u, 3);
+    d = rol(d + ((a & b) | (a & c) | (b & c)) + x[4] + 0x5A827999u, 5);
+    c = rol(c + ((d & a) | (d & b) | (a & b)) + x[8] + 0x5A827999u, 9);
+    b = rol(b + ((c & d) | (c & a) | (d & a)) + x[12] + 0x5A827999u, 13);
+    a = rol(a + ((b & c) | (b & d) | (c & d)) + x[1] + 0x5A827999u, 3);
+    d = rol(d + ((a & b) | (a & c) | (b & c)) + x[5] + 0x5A827999u, 5);
+    c = rol(c + ((d & a) | (d & b) | (a & b)) + x[9] + 0x5A827999u, 9);
+    b = rol(b + ((c & d) | (c & a) | (d & a)) + x[13] + 0x5A827999u, 13);
+    a = rol(a + ((b & c) | (b & d) | (c & d)) + x[2] + 0x5A827999u, 3);
+    d = rol(d + ((a & b) | (a & c) | (b & c)) + x[6] + 0x5A827999u, 5);
+    c = rol(c + ((d & a) | (d & b) | (a & b)) + x[10] + 0x5A827999u, 9);
+    b = rol(b + ((c & d) | (c & a) | (d & a)) + x[14] + 0x5A827999u, 13);
+    a = rol(a + ((b & c) | (b & d) | (c & d)) + x[3] + 0x5A827999u, 3);
+    d = rol(d + ((a & b) | (a & c) | (b & c)) + x[7] + 0x5A827999u, 5);
+    c = rol(c + ((d & a) | (d & b) | (a & b)) + x[11] + 0x5A827999u, 9);
+    b = rol(b + ((c & d) | (c & a) | (d & a)) + x[15] + 0x5A827999u, 13);
 
     // Round 3
     a = rol(a + (b ^ c ^ d) + x[0] + 0x6ED9EBA1u, 3);
@@ -143,7 +143,7 @@ void md4_final(Md4Ctx& ctx, uint8_t out[16]) {
     }
     uint8_t lenBytes[8];
     for (int i = 0; i < 8; ++i) {
-        lenBytes[i] = static_cast<uint8_t>((bitLen >> (56 - i * 8)) & 0xFF);
+        lenBytes[i] = static_cast<uint8_t>((bitLen >> (i * 8)) & 0xFF);
     }
     std::memcpy(ctx.buf + 56, lenBytes, 8);
     processBlock(ctx, ctx.buf);

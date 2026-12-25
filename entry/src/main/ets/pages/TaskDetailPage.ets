@@ -7,6 +7,8 @@ import { AppContext } from '../core/AppContext';
 import { DownloadTask } from '../model/DownloadTask';
 import { TaskStatus } from '../model/TaskEnums';
 import { FormatUtil } from '../core/FormatUtil';
+import { FileUtil } from '../core/FileUtil';
+import { calcFileEd2kHash } from '../core/Ed2kHashUtil';
 import { ChunkList } from '../components/ChunkList';
 import { PeerList } from '../components/PeerList';
 import { SegProgress } from '../components/SegProgress';
@@ -25,6 +27,7 @@ struct TaskDetailPage {
   @State logs: TaskLog[] = [];
   @State showDeleteDialog: boolean = false;
   @State deleteWithFile: boolean = false;
+  @State ed2kHashText: string = '';
   private taskId: string = '';
   private tickTimerId: number = -1;
   private unsubs: Array<() => void> = [];
@@ -114,7 +117,7 @@ struct TaskDetailPage {
               // 实验性提示条（FR-0407，ed2k）
               if (this.task.type === 'ed2k') {
                 Row() {
-                  Text('实验性功能：eD2k 当前版本仅支持链接解析与哈希计算，完整传输后续提供')
+                  Text('实验性功能：eD2k 通过公共服务器查询来源并直连下载，结果受网络与源可用性影响')
                     .fontSize(12)
                     .fontColor('#F5A623')
                 }
@@ -192,17 +195,27 @@ struct TaskDetailPage {
                       ? this.task.protocolExt.cursorIndex : -1,
                   })
                 } else if (this.task.type === 'ed2k') {
-                  Row() {
-                    Text('eD2k 哈希')
-                      .fontSize(13)
-                      .fontColor('#8A94A6')
-                    Blank()
-                    Button('计算文件哈希') // FR-1006
-                      .height(30)
-                      .fontSize(12)
-                      .onClick(() => {
-                        this.calcHash();
-                      })
+                  Column() {
+                    Row() {
+                      Text('eD2k 哈希')
+                        .fontSize(13)
+                        .fontColor('#8A94A6')
+                      Blank()
+                      Button('计算文件哈希') // FR-1006
+                        .height(30)
+                        .fontSize(12)
+                        .onClick(() => {
+                          this.calcHash();
+                        })
+                    }
+                    .width('100%')
+                    if (this.ed2kHashText.length > 0) {
+                      Text(this.ed2kHashText)
+                        .fontSize(12)
+                        .fontColor('#B8C0D0')
+                        .width('100%')
+                        .margin({ top: 6 })
+                    }
                   }
                   .width('100%')
                 }
@@ -316,7 +329,35 @@ struct TaskDetailPage {
   }
 
   private calcHash(): void {
-    promptAction.showToast({ message: '实验性：哈希计算需已下载数据，当前任务无本地数据' });
+    if (this.task === null) {
+      return;
+    }
+    const finalPath = FileUtil.finalPath(this.task.savePath, this.task.name);
+    const partPath = FileUtil.partPath(this.task.savePath, this.task.id, 0);
+    let target = '';
+    if (FileUtil.exists(finalPath)) {
+      target = finalPath;
+    } else if (FileUtil.exists(partPath)) {
+      target = partPath;
+    }
+    if (target.length === 0) {
+      this.ed2kHashText = '无本地文件可校验';
+      promptAction.showToast({ message: '尚未下载完成，无法计算文件哈希' });
+      return;
+    }
+    try {
+      const actual = calcFileEd2kHash(target);
+      const expected = this.task.protocolExt.type === 'ed2k' ? this.task.protocolExt.linkHash : '';
+      if (expected.length > 0 && actual === expected) {
+        this.ed2kHashText = `哈希匹配：${actual}`;
+      } else if (expected.length > 0) {
+        this.ed2kHashText = `哈希不匹配：${actual}（期望 ${expected}）`;
+      } else {
+        this.ed2kHashText = `eD2k 哈希：${actual}`;
+      }
+    } catch (e) {
+      this.ed2kHashText = '哈希计算失败';
+    }
   }
 
   private shareFile(): void {

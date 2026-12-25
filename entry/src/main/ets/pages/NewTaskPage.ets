@@ -8,7 +8,7 @@ import { probeHttpMeta } from '../parser/HttpMetaParser';
 import { PathPlanner } from '../core/PathPlanner';
 import { FormatUtil } from '../core/FormatUtil';
 import { genTaskId, DownloadTask } from '../model/DownloadTask';
-import { makeHttpExt, makeBtExt } from '../model/ProtocolExt';
+import { makeHttpExt, makeBtExt, makeEd2kExt } from '../model/ProtocolExt';
 
 enum ParseState {
   IDLE,
@@ -168,11 +168,15 @@ struct NewTaskPage {
     const magnetInfo = this.parsed.magnet;
     if (this.parsed.type === 'bt' && magnetInfo !== undefined) {
       task.protocolExt = makeBtExt(magnetInfo.infoHashHex, magnetInfo.trackers);
+    } else if (this.parsed.type === 'ed2k' && this.parsed.ed2k !== undefined) {
+      const ed2kInfo = this.parsed.ed2k;
+      task.protocolExt = makeEd2kExt('', 4661, ed2kInfo.hash, ed2kInfo.size);
+      task.totalBytes = ed2kInfo.size;
     } else {
       task.protocolExt = makeHttpExt(this.parsedSize, false);
     }
     if (this.parsed.type === 'ed2k') {
-      promptAction.showToast({ message: '实验性功能：ed2k 任务已创建（当前版本仅骨架）' });
+      promptAction.showToast({ message: 'eD2k 任务已创建：将通过公共服务器查询来源并下载' });
     }
     this.appCtx.engine.submit(task);
     router.back();

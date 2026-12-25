@@ -16,7 +16,7 @@ export class Ed2kLinkError extends Error {
 export function parseEd2k(link: string): Ed2kParseResult {
   const parts = link.split('|');
   // ed2k:// | file | name | size | hash | /
-  if (parts.length < 6 || parts[0] !== 'ed2k:' || parts[1] !== 'file') {
+  if (parts.length < 6 || (parts[0] !== 'ed2k://' && parts[0] !== 'ed2k:') || parts[1] !== 'file') {
     throw new Ed2kLinkError();
   }
   const name = parts[2];

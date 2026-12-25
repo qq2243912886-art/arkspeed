@@ -17,7 +17,7 @@ import { BtPeerSession, PeerSessionCallbacks } from './BtPeerSession';
 import { parseMagnet } from '../parser/MagnetParser';
 import { TaskLog } from '../model/TaskLog';
 
-const MAX_PEER_SESSIONS = 4;       // 并发 peer 会话数（闸门）
+const MAX_PEER_SESSIONS = 12;      // 并发 peer 会话数（每会话 8 个在途块请求）
 const META_TIMEOUT_MS = 60000;     // 元数据超时（FR-0906）
 const DEFAULT_TRACKERS = [         // 磁力无 tr 时的公共 tracker 兜底（FR-0902 补充）
   'https://tracker.opentrackr.org:443/announce',
@@ -503,6 +503,17 @@ export class BtDownloader extends BaseDownloader {
           if (ok) {
             self.emit('chunks');
             self.emit('progress');
+            if (self.manager.hasAll()) {
+              // 全部 piece 完成：主动关闭所有会话，结束 runPeerSessions 的等待
+              const doneList = self.sessions.slice();
+              for (const s of doneList) {
+                try {
+                  s.close('all pieces done');
+                } catch (e) {
+                  // 忽略关闭异常
+                }
+              }
+            }
           } else {
             self.manager.discardCurrent();
             self.log(LogLevel.WARN, LogEvent.VERIFY, `piece ${pieceIndex} 校验失败，重新下载`);
@@ -514,12 +525,16 @@ export class BtDownloader extends BaseDownloader {
       onClosed: (peer: PeerInfo, reason: string) => {
         self.log(LogLevel.WARN, LogEvent.DISCONNECT,
           `peer ${peer.ip}:${peer.port} 断开：${reason}`);
+        if (self.manager !== null) {
+          // 释放该 peer 名下尚未回传的块请求，供其它 peer 接手
+          self.manager.releaseRequester(`${peer.ip}:${peer.port}`);
+        }
       },
       requestNextBlock: (peer: PeerInfo): BlockRequest | null => {
         if (self.manager === null) {
           return null;
         }
-        return self.manager.nextBlockRequest();
+        return self.manager.nextBlockRequest(`${peer.ip}:${peer.port}`);
       },
       localBitfield: (): Uint8Array => {
         // 本版本不发位图（空 bitfield 合法，仅发 interested）
